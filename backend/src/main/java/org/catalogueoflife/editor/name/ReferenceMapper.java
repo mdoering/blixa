@@ -56,6 +56,22 @@ public interface ReferenceMapper {
       "</script>"})
   List<Integer> existingIds(@Param("projectId") int projectId, @Param("ids") List<Integer> ids);
 
+  // Every record of a name (distribution, type material, ...) that cites this reference.
+  @Select("""
+      SELECT 'vernacular' AS entity, id FROM vernacular WHERE project_id = #{projectId} AND reference_id = #{refId}
+      UNION ALL
+      SELECT 'distribution', id FROM distribution WHERE project_id = #{projectId} AND reference_id = #{refId}
+      UNION ALL
+      SELECT 'estimate', id FROM estimate WHERE project_id = #{projectId} AND reference_id = #{refId}
+      UNION ALL
+      SELECT 'property', id FROM property WHERE project_id = #{projectId} AND reference_id = #{refId}
+      UNION ALL
+      SELECT 'type_material', id FROM type_material WHERE project_id = #{projectId} AND reference_id = #{refId}
+      UNION ALL
+      SELECT 'name_relation', id FROM name_relation WHERE project_id = #{projectId} AND reference_id = #{refId}
+      """)
+  List<ReferenceLinks.Citing> findRecordsCiting(@Param("projectId") int projectId, @Param("refId") int refId);
+
   // Unpaginated: all of a project's references in one go, ORDER BY id -- for the ColDP export
   // (ReferenceColdpWriter), which needs every row rather than a UI page. Don't reuse
   // findByProject/LIMIT for this: a project with more references than any reasonable page size

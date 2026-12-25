@@ -6,6 +6,7 @@ import org.catalogueoflife.editor.audit.Operation;
 import org.catalogueoflife.editor.name.IdSeqMapper;
 import org.catalogueoflife.editor.name.NameUsage;
 import org.catalogueoflife.editor.name.NameUsageMapper;
+import org.catalogueoflife.editor.name.ReferenceLinks;
 import org.catalogueoflife.editor.name.Status;
 import org.catalogueoflife.editor.project.ProjectService;
 import org.catalogueoflife.editor.project.Role;
@@ -23,15 +24,17 @@ public abstract class AbstractChildEntityService<REQ, RES> {
   protected final IdSeqMapper idSeq;
   protected final ProjectService projects;
   protected final AuditService audit;
+  protected final ReferenceLinks referenceLinks;
   protected final org.springframework.context.ApplicationEventPublisher events;
 
   protected AbstractChildEntityService(NameUsageMapper usages, IdSeqMapper idSeq,
-      ProjectService projects, AuditService audit,
+      ProjectService projects, AuditService audit, ReferenceLinks referenceLinks,
       org.springframework.context.ApplicationEventPublisher events) {
     this.usages = usages;
     this.idSeq = idSeq;
     this.projects = projects;
     this.audit = audit;
+    this.referenceLinks = referenceLinks;
     this.events = events;
   }
 
@@ -48,6 +51,9 @@ public abstract class AbstractChildEntityService<REQ, RES> {
 
   protected abstract int doDelete(int projectId, int id);
 
+  // The reference the request cites, if any; must exist in the project.
+  protected abstract Integer referenceId(REQ req);
+
   public List<RES> list(int userId, int projectId, int usageId) {
     projects.requireRole(userId, projectId);
     requireUsage(projectId, usageId);
@@ -58,6 +64,7 @@ public abstract class AbstractChildEntityService<REQ, RES> {
   public RES create(int userId, int projectId, int usageId, REQ req) {
     requireEditor(userId, projectId);
     requireTaxonUsage(projectId, usageId);
+    referenceLinks.require(projectId, referenceId(req));
     int id = idSeq.allocate(projectId, entity());
     doInsert(projectId, id, usageId, req, userId);
     RES after = findById(projectId, id);
@@ -70,6 +77,7 @@ public abstract class AbstractChildEntityService<REQ, RES> {
   public RES update(int userId, int projectId, int usageId, int id, REQ req) {
     requireEditor(userId, projectId);
     RES before = requireInProject(projectId, id);
+    referenceLinks.require(projectId, referenceId(req));
     if (doUpdate(projectId, id, req, userId) == 0) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "conflict: stale version");
     }

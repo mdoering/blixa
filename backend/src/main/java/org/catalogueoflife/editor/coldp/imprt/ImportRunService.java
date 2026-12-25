@@ -689,8 +689,8 @@ public class ImportRunService {
   // resolved taxonID to be a TAXON -- accepted or unassessed (ctx.taxonUsageIds, populated in Task
   // 4's Pass 1): this mirrors AbstractChildEntityService.requireTaxonUsage, which every ordinary
   // (non-import) write path for these 5 entities enforces, and NameUsageService.writeTaxonInfo's
-  // taxonChildren.dropAll when a usage becomes a synonym -- a synonym's taxonID must never be
-  // allowed to end up owning one of these 5 rows, import included. TypeMaterial + NameRelation key
+  // ChildRecords.dropTaxonRecords when a usage becomes a synonym -- a synonym's taxonID must never
+  // be allowed to end up owning one of these 5 rows, import included. TypeMaterial + NameRelation key
   // off nameID and apply to ANY usage status, so they deliberately do NOT consult taxonUsageIds.
   private void loadChildEntities(ColdpReader reader, ImportContext ctx, int userId) {
     loadTypeMaterial(reader, ctx, userId);

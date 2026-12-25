@@ -88,6 +88,13 @@ public interface IssueMapper {
   int deleteByEntity(@Param("projectId") int projectId, @Param("entityType") String entityType,
       @Param("entityId") int entityId);
 
+  @Delete("""
+      DELETE FROM issue WHERE project_id = #{projectId} AND entity_type = #{entityType}
+        AND entity_id = ANY(#{entityIds,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler})
+      """)
+  int deleteByEntities(@Param("projectId") int projectId, @Param("entityType") String entityType,
+      @Param("entityIds") List<Integer> entityIds);
+
   // Reviewer lifecycle transition (accept/reject/reopen, action -> status mapping owned by Task 2's
   // IssueService). Already needed here so ValidationReconcileIT can simulate "a reviewer accepted
   // this issue" directly, ahead of Task 2's review endpoint existing. reopen passes reviewerId=null

@@ -100,6 +100,10 @@ function ConflictCard({
             ))}
           </Stack>
         </Radio.Group>
+        <Text size="xs" c="dimmed">
+          The other accepted names become synonyms. Their vernacular names, distributions, media, estimates
+          and biology are deleted, because synonyms can&apos;t have them.
+        </Text>
         <Group justify="flex-end">
           <Button variant="default" onClick={onDone}>Skip</Button>
           <Button loading={consolidate.isPending} onClick={() => consolidate.mutate()}>

@@ -31,10 +31,24 @@ function entityLink(change: Change, pid: number): string | null {
   return null;
 }
 
+// How the records of a name are called; names and references are shown by their own label.
+const RECORD_KIND: Record<string, string> = {
+  synonym_link: 'synonym link',
+  name_relation: 'name relation',
+  type_material: 'type material',
+  vernacular: 'vernacular name',
+};
+
+function changeLabel({ entityType, entityId, entityLabel }: Change): string {
+  if (entityType === 'name_usage' || entityType === 'reference') {
+    return entityLabel ?? `${entityType} #${entityId}`;
+  }
+  const kind = RECORD_KIND[entityType] ?? entityType;
+  return entityLabel ? `${kind} of ${entityLabel}` : `${kind} #${entityId}`;
+}
+
 function ChangeRow({ change, pid }: { change: Change; pid: number }) {
-  // The resolved entity label (scientific name + authorship, or the reference citation) when the
-  // backend could resolve it; otherwise the raw "<entityType> #<id>" (other types, or deleted).
-  const label = change.entityLabel ?? `${change.entityType} #${change.entityId}`;
+  const label = changeLabel(change);
   const to = entityLink(change, pid);
   return (
     <Paper withBorder p="sm">

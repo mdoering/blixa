@@ -86,7 +86,7 @@ export const server = setupServer(
   // Default all-zero tab counts, so any TaxonDetail render shows plain tab labels unless a test
   // mocks specific counts.
   http.get('/api/projects/:pid/usages/:id/counts', () =>
-    HttpResponse.json({ synonyms: 0, nameRelations: 0, typeMaterial: 0, vernaculars: 0,
+    HttpResponse.json({ children: 0, synonyms: 0, nameRelations: 0, typeMaterial: 0, vernaculars: 0,
       distributions: 0, media: 0, estimates: 0, properties: 0, issues: 0, discussions: 0 })),
   // Default: no conflicting name relations (Clean name relations page).
   http.get('/api/projects/:pid/name-relations/conflicts', () => HttpResponse.json([])),

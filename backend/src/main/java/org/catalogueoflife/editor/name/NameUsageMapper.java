@@ -69,6 +69,18 @@ public interface NameUsageMapper {
   })
   NameUsage findByIdInProject(@Param("projectId") int projectId, @Param("id") int id);
 
+  // The same rows as findByIdInProject, for many ids, in no particular order.
+  @Select("""
+      SELECT nu.*, ti.extinct, ti.environment,
+             ti.temporal_range_start, ti.temporal_range_end
+      FROM name_usage nu
+      LEFT JOIN taxon_info ti ON ti.project_id = nu.project_id AND ti.usage_id = nu.id
+      WHERE nu.project_id = #{projectId}
+        AND nu.id = ANY(#{ids,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler})
+      """)
+  @ResultMap("nameUsageResult")
+  List<NameUsage> findByIds(@Param("projectId") int projectId, @Param("ids") List<Integer> ids);
+
   // Scientific name of a single usage, or null if it doesn't exist in this project. Used by
   // discussion.DiscussionMentionService to resolve #nameID mentions to a label and to gate
   // reverse-links to existing usages only.
@@ -233,6 +245,13 @@ public interface NameUsageMapper {
   List<Integer> findUsageIdsCitingReference(@Param("projectId") int projectId,
       @Param("referenceId") int referenceId);
 
+  // The same usages with their reference_id[]; every other field is left out.
+  @Select("SELECT project_id, id, reference_id FROM name_usage"
+      + " WHERE project_id = #{projectId} AND reference_id @> ARRAY[#{referenceId}]::integer[]")
+  @ResultMap("nameUsageResult")
+  List<NameUsage> findReferenceIdsCiting(@Param("projectId") int projectId,
+      @Param("referenceId") int referenceId);
+
   // Strips a deleted reference's id out of every citing usage's reference_id[] (ReferenceService.
   // delete's write side, the array-column counterpart of the published_in_reference_id FK's ON
   // DELETE SET NULL). Deliberately does NOT bump version: this is maintenance cleanup after a
@@ -268,10 +287,8 @@ public interface NameUsageMapper {
   List<Integer> findSubtreeIds(@Param("projectId") int projectId, @Param("id") int id);
 
   @Delete("""
-      <script>
-      DELETE FROM name_usage WHERE project_id = #{projectId} AND id IN
-      <foreach collection='ids' item='i' open='(' separator=',' close=')'>#{i}</foreach>
-      </script>
+      DELETE FROM name_usage WHERE project_id = #{projectId}
+        AND id = ANY(#{ids,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler})
       """)
   int deleteByIds(@Param("projectId") int projectId, @Param("ids") List<Integer> ids);
 
@@ -320,6 +337,7 @@ public interface NameUsageMapper {
   // at it (incl. misapplied), relations = those it owns (usage_id), issues = all statuses (IssueList).
   @Select("""
       SELECT
+        (SELECT count(*) FROM name_usage WHERE project_id = #{projectId} AND parent_id = #{id}) AS children,
         (SELECT count(*) FROM synonym_accepted WHERE project_id = #{projectId} AND accepted_id = #{id}) AS synonyms,
         (SELECT count(*) FROM name_relation WHERE project_id = #{projectId} AND usage_id = #{id}) AS name_relations,
         (SELECT count(*) FROM type_material WHERE project_id = #{projectId} AND usage_id = #{id}) AS type_material,

@@ -20,7 +20,9 @@ Use this to find a reference or check whether it is already in the project.
    `1941-` for that year and later, or `-1944` for that year and earlier.
 4. Use **Previous** and **Next** to page through the results.
 
-Editors click a row to open it, or use its **⋮** menu to **Edit** or **Delete** it.
+Editors click a row to open it, or use its **⋮** menu to **Edit** or **Delete** it. When you delete a
+reference, the names, distributions and other records that cite it stay, but lose the link. The
+[History](/help/collaborate#history) lists each of them.
 
 To save the matching references as a tab-separated file, click **Download TSV**. It respects the
 search and year filter.

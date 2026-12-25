@@ -123,6 +123,8 @@ Use this to see what changed in the project, who changed it and when.
 1. Open **History** in the sidebar.
 2. Each entry shows the operation (e.g. create, update, delete), the name or reference (click to open
    it), the objective it was made under (if any), the user and how long ago.
+   One action can add many entries: deleting a subtree lists every name, distribution, synonym link and
+   other record that went with it, and every moved child. The name you clicked on is on top.
 3. Click **Show diff** to see exactly which fields changed. **Hide diff** collapses it again.
 4. To see only the changes made under one objective, pick it in **All objectives** (top right).
 5. Use **Previous** and **Next** to page back in time.

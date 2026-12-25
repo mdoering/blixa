@@ -150,7 +150,7 @@ export default function ReferencesPage() {
   const confirmDelete = (r: Reference) =>
     modals.openConfirmModal({
       title: 'Delete this reference?',
-      children: `This permanently deletes "${r.title ?? r.citation ?? `reference #${r.id}`}".`,
+      children: `This permanently deletes "${r.title ?? r.citation ?? `reference #${r.id}`}". Names and records that cite it stay, but lose the link to it.`,
       labels: { confirm: 'Delete', cancel: 'Cancel' },
       confirmProps: { color: 'red' },
       onConfirm: () => del.mutate(r.id),

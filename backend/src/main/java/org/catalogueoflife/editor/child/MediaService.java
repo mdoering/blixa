@@ -6,6 +6,7 @@ import org.catalogueoflife.editor.child.dto.MediaRequest;
 import org.catalogueoflife.editor.child.dto.MediaResponse;
 import org.catalogueoflife.editor.name.IdSeqMapper;
 import org.catalogueoflife.editor.name.NameUsageMapper;
+import org.catalogueoflife.editor.name.ReferenceLinks;
 import org.catalogueoflife.editor.project.ProjectService;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -17,8 +18,9 @@ public class MediaService extends AbstractChildEntityService<MediaRequest, Media
   private final MediaMapper mapper;
 
   public MediaService(MediaMapper mapper, NameUsageMapper usages, IdSeqMapper idSeq,
-      ProjectService projects, AuditService audit, ApplicationEventPublisher events) {
-    super(usages, idSeq, projects, audit, events);
+      ProjectService projects, AuditService audit, ReferenceLinks referenceLinks,
+      ApplicationEventPublisher events) {
+    super(usages, idSeq, projects, audit, referenceLinks, events);
     this.mapper = mapper;
   }
 
@@ -28,4 +30,5 @@ public class MediaService extends AbstractChildEntityService<MediaRequest, Media
   @Override protected void doInsert(int p, int id, int u, MediaRequest r, int by) { mapper.insert(p, id, u, r, by); }
   @Override protected int doUpdate(int p, int id, MediaRequest r, int by) { return mapper.update(p, id, r, by); }
   @Override protected int doDelete(int p, int id) { return mapper.delete(p, id); }
+  @Override protected Integer referenceId(MediaRequest r) { return null; } // media has no reference
 }

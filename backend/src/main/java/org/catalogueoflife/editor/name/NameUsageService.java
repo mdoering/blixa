@@ -2,6 +2,8 @@ package org.catalogueoflife.editor.name;
 
 import java.util.Comparator;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.EnumSet;
@@ -16,6 +18,7 @@ import life.catalogue.api.vocab.Gender;
 import life.catalogue.api.vocab.NomStatus;
 import org.catalogueoflife.editor.audit.AuditService;
 import org.catalogueoflife.editor.audit.Operation;
+import org.catalogueoflife.editor.child.ChildRecords;
 import org.catalogueoflife.editor.lock.LockMapper;
 import org.catalogueoflife.editor.name.dto.BulkStatusRequest;
 import org.catalogueoflife.editor.name.dto.CreateNameUsageRequest;
@@ -55,6 +58,8 @@ public class NameUsageService {
 
   private static final String ENTITY = "name_usage";
   private static final String SYNONYM_LINK_ENTITY = "synonym_link";
+  // Names loaded at a time to log a deletion.
+  private static final int LOG_BATCH = 1000;
 
   private final NameUsageMapper usages;
   private final SynonymAcceptedMapper synonymAccepted;
@@ -68,8 +73,8 @@ public class NameUsageService {
   private final ApplicationEventPublisher events;
   private final IssueMapper issues;
   private final TaxonInfoMapper taxonInfo;
-  private final org.catalogueoflife.editor.child.TaxonChildMapper taxonChildren;
-  private final ReferenceMapper references;
+  private final ChildRecords childRecords;
+  private final ReferenceLinks referenceLinks;
   private final ReferenceService referenceService;
   private final WebPageClient webPageClient;
   private final LockMapper locks;
@@ -86,8 +91,8 @@ public class NameUsageService {
   public NameUsageService(NameUsageMapper usages, SynonymAcceptedMapper synonymAccepted, IdSeqMapper idSeq,
       ProjectService projects, ProjectMapper projectMapper, NameParserService parser, TreeMapper tree,
       AuditService audit, ObjectMapper objectMapper, ApplicationEventPublisher events, IssueMapper issues,
-      TaxonInfoMapper taxonInfo, org.catalogueoflife.editor.child.TaxonChildMapper taxonChildren,
-      ReferenceMapper references, ReferenceService referenceService, WebPageClient webPageClient,
+      TaxonInfoMapper taxonInfo, ChildRecords childRecords,
+      ReferenceLinks referenceLinks, ReferenceService referenceService, WebPageClient webPageClient,
       LockMapper locks) {
     this.usages = usages;
     this.synonymAccepted = synonymAccepted;
@@ -101,8 +106,8 @@ public class NameUsageService {
     this.events = events;
     this.issues = issues;
     this.taxonInfo = taxonInfo;
-    this.taxonChildren = taxonChildren;
-    this.references = references;
+    this.childRecords = childRecords;
+    this.referenceLinks = referenceLinks;
     this.referenceService = referenceService;
     this.webPageClient = webPageClient;
     this.locks = locks;
@@ -210,6 +215,7 @@ public class NameUsageService {
     requireEditor(userId, projectId);
     Project project = requireProject(projectId);
     Status status = VocabParsing.requireParse(Status.class, req.status(), "status");
+    referenceLinks.require(projectId, req.publishedInReferenceId());
     if (req.parentId() != null) {
       // See TreeMapper.lockProject: serializes against concurrent moves/creates/updates that
       // touch this project's tree while we validate+use req.parentId() below.
@@ -259,6 +265,7 @@ public class NameUsageService {
     requireEditor(userId, projectId);
     Project project = requireProject(projectId);
     Status status = VocabParsing.requireParse(Status.class, req.status(), "status");
+    referenceLinks.require(projectId, req.publishedInReferenceId());
     if (req.parentId() != null) {
       // See TreeMapper.lockProject: serializes against concurrent moves/creates/updates that
       // touch this project's tree while we validate+use req.parentId() below.
@@ -549,7 +556,7 @@ public class NameUsageService {
       if (refId == null) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "referenceIds must not contain null");
       }
-      requireReferenceInProject(projectId, refId);
+      referenceLinks.require(projectId, refId);
     }
     if (usages.updateReferenceIds(projectId, id, ids, userId, req.version()) == 0) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "conflict: stale version");
@@ -729,15 +736,6 @@ public class NameUsageService {
     }
   }
 
-  // App-layer cross-project integrity guard for reference_id[] entries (setReferences): every id
-  // the caller sends must resolve to a reference in THIS project, mirroring requireValidParent's
-  // guard for parentId and requireUsage-style guards elsewhere in the codebase.
-  private void requireReferenceInProject(int projectId, int refId) {
-    if (references.findByIdInProject(projectId, refId) == null) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "reference not in project: " + refId);
-    }
-  }
-
   // Replaces any existing col: entry (case-insensitive on the prefix) in `ids` with `colId`
   // (stored as the full CURIE col:<colId>), preserving every other scope untouched. `colId` blank
   // or null just drops the col: entry. Kept for the single-taxon "Match to COL" path
@@ -778,40 +776,81 @@ public class NameUsageService {
   }
 
   // Delete a taxon with a chosen scope (see DeleteMode). Non-subtree modes reparent the focal's
-  // accepted children to `reparentTo` (or the grandparent) so they stay connected.
+  // accepted children to `reparentTo` (or the grandparent) so they stay connected. Everything that
+  // goes or moves is logged: the names, their records and synonym links, and the moved children.
   @Transactional
   public void delete(int userId, int projectId, int id, DeleteMode mode, Integer reparentTo) {
     requireEditor(userId, projectId);
+    // See TreeMapper.lockProject: no concurrent move may change what is collected below.
+    tree.lockProject(projectId);
     NameUsage focal = requireInProject(projectId, id);
 
-    List<Integer> toDelete = new ArrayList<>();
+    // The names left behind that this changes: checked again once it has committed.
+    Set<Integer> revalidate = new LinkedHashSet<>();
+    Set<Integer> toDelete = new LinkedHashSet<>(); // the focal first
     if (mode == DeleteMode.SUBTREE) {
-      List<Integer> subtree = usages.findSubtreeIds(projectId, id); // incl. the focal
-      toDelete.addAll(subtree);
-      if (!subtree.isEmpty()) {
-        toDelete.addAll(synonymAccepted.synonymIdsForAccepted(projectId, subtree));
-      }
+      toDelete.addAll(usages.findSubtreeIds(projectId, id)); // incl. the focal
+      toDelete.addAll(synonymAccepted.synonymIdsForAccepted(projectId, List.copyOf(toDelete)));
     } else {
-      usages.reparentChildren(projectId, id,
-          resolveReparent(projectId, id, focal.getParentId(), reparentTo), userId);
+      revalidate.addAll(moveChildren(userId, projectId, id,
+          resolveReparent(projectId, id, focal.getParentId(), reparentTo)));
       toDelete.add(id);
-      if (mode == DeleteMode.WITH_SYNONYMS) {
-        toDelete.addAll(synonymAccepted.findSynonymsOf(projectId, id));
-      }
+      List<Integer> synonyms = synonymAccepted.findSynonymsOf(projectId, id);
+      (mode == DeleteMode.WITH_SYNONYMS ? toDelete : revalidate).addAll(synonyms);
     }
-    List<Integer> ids = toDelete.stream().distinct().toList();
-    if (usages.deleteByIds(projectId, ids) == 0) {
-      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "name usage not found");
-    }
+    // Reversed, so that the history, newest first, lists the focal on top.
+    List<Integer> ids = List.copyOf(toDelete).reversed();
+    logDeletion(userId, projectId, ids);
+    usages.deleteByIds(projectId, ids);
     // entity_id is polymorphic (no cascade FK to name_usage): clean up issues/locks for every removed
     // usage now, or they'd reference nonexistent entities forever.
-    for (int removed : ids) {
-      issues.deleteByEntity(projectId, ENTITY, removed);
-      locks.deleteByEntity(projectId, ENTITY, removed);
-      // AFTER_COMMIT the usage is gone, so revalidation no-ops -- published per create/update/delete symmetry.
-      events.publishEvent(ValidationEvent.forUsage(projectId, removed));
+    issues.deleteByEntities(projectId, ENTITY, ids);
+    locks.deleteByEntities(projectId, ENTITY, ids);
+    events.publishEvent(new BulkValidationEvent(projectId, List.copyOf(revalidate)));
+  }
+
+  // Logs the names about to be deleted, in the given order, together with everything the database
+  // deletes along with them. In parts, since a subtree can be most of the project.
+  private void logDeletion(int userId, int projectId, List<Integer> ids) {
+    List<List<Integer>> parts = new ArrayList<>();
+    for (int from = 0; from < ids.size(); from += LOG_BATCH) {
+      parts.add(ids.subList(from, Math.min(from + LOG_BATCH, ids.size())));
     }
-    audit.record(projectId, userId, ENTITY, id, Operation.DELETE, focal, null);
+    Set<SynAccLink> links = new LinkedHashSet<>(); // one between two deleted names is found twice
+    for (List<Integer> part : parts) {
+      childRecords.logDeletedWith(userId, projectId, part);
+      links.addAll(synonymAccepted.findLinksOfAny(projectId, part));
+    }
+    logLinks(userId, projectId, Operation.DELETE, links);
+    for (List<Integer> part : parts) {
+      Map<Integer, NameUsage> names = new HashMap<>();
+      usages.findByIds(projectId, part).forEach(u -> names.put(u.getId(), u));
+      audit.recordAll(projectId, userId, ENTITY, Operation.DELETE,
+          part.stream().map(i -> new AuditService.Entry(i, names.get(i), null)).toList());
+    }
+  }
+
+  // Moves every direct child of `from` under `to` (null = root), logs each move and returns the
+  // children's ids.
+  private List<Integer> moveChildren(int userId, int projectId, int from, Integer to) {
+    List<Integer> children = usages.findChildIds(projectId, from);
+    if (!children.isEmpty()) {
+      usages.reparentChildren(projectId, from, to, userId);
+      Map<String, Object> before = Map.of("parentId", from);
+      Map<String, Object> after = Collections.singletonMap("parentId", to);
+      audit.recordAll(projectId, userId, ENTITY, Operation.UPDATE,
+          children.stream().map(c -> new AuditService.Entry(c, before, after)).toList());
+    }
+    return children;
+  }
+
+  // Logs created or deleted synonym links, under the synonym.
+  private void logLinks(int userId, int projectId, Operation op, Collection<SynAccLink> links) {
+    audit.recordAll(projectId, userId, SYNONYM_LINK_ENTITY, op, links.stream().map(l -> {
+      Map<String, Object> accepted = Map.of("acceptedId", l.acceptedId());
+      return new AuditService.Entry(l.synonymId(), op == Operation.CREATE ? null : accepted,
+          op == Operation.CREATE ? accepted : null);
+    }).toList());
   }
 
   // Where the focal's accepted children go on a FOCAL_ONLY / WITH_SYNONYMS delete: the chosen target,
@@ -838,8 +877,7 @@ public class NameUsageService {
     // ON CONFLICT DO NOTHING (see SynonymAcceptedMapper.link): only audit/revalidate an actual new
     // link, not a no-op re-link of an already-existing pair.
     if (synonymAccepted.link(projectId, synonymId, acceptedId, null) > 0) {
-      audit.record(projectId, userId, SYNONYM_LINK_ENTITY, synonymId, Operation.CREATE, null,
-          Map.of("acceptedId", acceptedId));
+      logLinks(userId, projectId, Operation.CREATE, List.of(new SynAccLink(synonymId, acceptedId)));
       events.publishEvent(ValidationEvent.forUsage(projectId, synonymId));
     }
   }
@@ -849,8 +887,7 @@ public class NameUsageService {
     requireEditor(userId, projectId);
     requireBothInProject(projectId, synonymId, acceptedId);
     if (synonymAccepted.unlink(projectId, synonymId, acceptedId) > 0) {
-      audit.record(projectId, userId, SYNONYM_LINK_ENTITY, synonymId, Operation.DELETE,
-          Map.of("acceptedId", acceptedId), null);
+      logLinks(userId, projectId, Operation.DELETE, List.of(new SynAccLink(synonymId, acceptedId)));
       events.publishEvent(ValidationEvent.forUsage(projectId, synonymId));
     }
   }
@@ -925,25 +962,33 @@ public class NameUsageService {
     writeTaxonInfo(node);
 
     // Reassign the node's (accepted) children.
-    if (!childIds.isEmpty()) {
-      usages.reparentChildren(projectId, id, childrenNewParent, userId);
-    }
+    moveChildren(userId, projectId, id, childrenNewParent);
     // Handle the node's own synonyms: re-point them to the new accepted, or (for those left with no
     // accepted at all) detach as unassessed.
+    List<SynAccLink> linked = new ArrayList<>();
     if (!synIds.isEmpty()) {
       boolean toAccepted = "new-accepted".equals(req.synonymsTo());
+      List<AuditService.Entry> unassessed = new ArrayList<>();
       for (int s : synIds) {
-        if (toAccepted) {
-          synonymAccepted.link(projectId, s, acceptedId, null);
+        if (toAccepted && synonymAccepted.link(projectId, s, acceptedId, null) > 0) {
+          linked.add(new SynAccLink(s, acceptedId));
         }
         synonymAccepted.unlink(projectId, s, id);
         if (!toAccepted && synonymAccepted.countBySynonym(projectId, s) == 0) {
+          Status was = requireInProject(projectId, s).getStatus();
           usages.setStatus(projectId, s, Status.UNASSESSED.name(), userId);
+          unassessed.add(new AuditService.Entry(s, Map.of("status", was), Map.of("status", Status.UNASSESSED)));
         }
       }
+      logLinks(userId, projectId, Operation.DELETE,
+          synIds.stream().map(s -> new SynAccLink(s, id)).toList());
+      audit.recordAll(projectId, userId, ENTITY, Operation.UPDATE, unassessed);
     }
     // The demoted node becomes a synonym of the target.
-    synonymAccepted.link(projectId, id, acceptedId, null);
+    if (synonymAccepted.link(projectId, id, acceptedId, null) > 0) {
+      linked.add(new SynAccLink(id, acceptedId));
+    }
+    logLinks(userId, projectId, Operation.CREATE, linked);
 
     NameUsage after = requireInProject(projectId, id);
     audit.record(projectId, userId, ENTITY, id, Operation.UPDATE, before, after);
@@ -994,6 +1039,8 @@ public class NameUsageService {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "conflict: stale version");
     }
     synonymAccepted.deleteBySynonym(projectId, id);
+    logLinks(userId, projectId, Operation.DELETE,
+        formerAccepted.stream().map(a -> new SynAccLink(id, a)).toList());
     writeTaxonInfo(node);
 
     // For each kept relation, split off a NEW synonym usage (a copy of this name) linked to that
@@ -1001,6 +1048,7 @@ public class NameUsageService {
     for (int k : keep) {
       int copyId = createSynonymCopy(project, node, userId);
       synonymAccepted.link(projectId, copyId, k, null);
+      logLinks(userId, projectId, Operation.CREATE, List.of(new SynAccLink(copyId, k)));
       events.publishEvent(ValidationEvent.forUsage(projectId, k));
     }
 
@@ -1186,7 +1234,7 @@ public class NameUsageService {
     // taxon-like usages; drop them only when the usage becomes a synonym/misapplied. Covers both a
     // direct status edit (update) and demote, which both funnel through here.
     if (!taxon) {
-      taxonChildren.dropAll(u.getProjectId(), u.getId());
+      childRecords.dropTaxonRecords(u.getModifiedBy(), u.getProjectId(), u.getId());
     }
   }
 }

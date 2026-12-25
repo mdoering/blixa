@@ -79,3 +79,16 @@ works; accept one), open History (the P2/P3 edits appear with diffs).
 
 Bulk issue actions; changelog revert; issue assignment to tasks from the UI; the `dangling_pointer`
 rule (FK-enforced).
+
+## Addendum: one action, many changes
+
+Everything a write changes gets its own `change` row, also what the database or the service changes
+along with it. `AuditService.recordAll` writes them in batches.
+
+- **Deleting a name**: every deleted name, its records (`ChildRecords`) and synonym links, and each
+  moved child. The name the user deleted is logged last, so it is on top of the list.
+- **Demote / promote**: dropped taxon records, moved children, changed links, synonyms made unassessed.
+- **Deleting a reference**: every name and record that loses its link (`ReferenceLinks`).
+
+The label of an entry comes from the logged record once the entity is gone, and for a record of a name
+it is that name.

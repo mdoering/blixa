@@ -7,6 +7,7 @@ import org.catalogueoflife.editor.child.dto.NameRelationRequest;
 import org.catalogueoflife.editor.child.dto.NameRelationResponse;
 import org.catalogueoflife.editor.name.IdSeqMapper;
 import org.catalogueoflife.editor.name.NameUsageMapper;
+import org.catalogueoflife.editor.name.ReferenceLinks;
 import org.catalogueoflife.editor.project.ProjectService;
 import org.catalogueoflife.editor.project.Role;
 import org.catalogueoflife.editor.validation.ValidationEvent;
@@ -29,15 +30,18 @@ public class NameRelationService {
   private final IdSeqMapper idSeq;
   private final ProjectService projects;
   private final AuditService audit;
+  private final ReferenceLinks referenceLinks;
   private final ApplicationEventPublisher events;
 
   public NameRelationService(NameRelationMapper mapper, NameUsageMapper usages, IdSeqMapper idSeq,
-      ProjectService projects, AuditService audit, ApplicationEventPublisher events) {
+      ProjectService projects, AuditService audit, ReferenceLinks referenceLinks,
+      ApplicationEventPublisher events) {
     this.mapper = mapper;
     this.usages = usages;
     this.idSeq = idSeq;
     this.projects = projects;
     this.audit = audit;
+    this.referenceLinks = referenceLinks;
     this.events = events;
   }
 
@@ -61,6 +65,7 @@ public class NameRelationService {
     if (req.relatedUsageId() != null) {
       requireUsage(projectId, req.relatedUsageId());
     }
+    referenceLinks.require(projectId, req.referenceId());
     int id = idSeq.allocate(projectId, ENTITY);
     mapper.insert(projectId, id, usageId, req, userId);
     NameRelationResponse after = mapper.findById(projectId, id);
@@ -77,6 +82,7 @@ public class NameRelationService {
     if (req.relatedUsageId() != null) {
       requireUsage(projectId, req.relatedUsageId());
     }
+    referenceLinks.require(projectId, req.referenceId());
     if (mapper.update(projectId, id, req, userId) == 0) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "conflict: stale version");
     }

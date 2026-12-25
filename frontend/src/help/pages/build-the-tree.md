@@ -185,13 +185,14 @@ Use this to remove a name, and optionally everything that depends on it. Deletin
    - **Entire subtree (this taxon, its descendants, and their synonyms)**: removes the whole branch.
 
    For a synonym, only **This taxon only** is offered.
-3. If the taxon has accepted children and you didn't choose the entire subtree, choose where the
+3. If the taxon has children and you didn't choose the entire subtree, choose where the
    children go:
    - **Its parent (default)**: the children move up one level.
    - **Another taxon…**: search for a new parent with **Search for a new parent…**.
 4. Click **Delete**.
 
-Removed names stay visible on the [History](/help/collaborate) page.
+Removed names, with their distributions and other records, stay visible on the
+[History](/help/collaborate#history) page.
 
 ## Download a subtree
 

@@ -125,6 +125,14 @@ class NameRelationCleanupApiIT extends AbstractPostgresIT {
     return relate(pid, usageId, relatedId, type, null, null, null);
   }
 
+  private int createReference(long pid) throws Exception {
+    String resp = mvc.perform(post("/api/projects/" + pid + "/references").with(csrf()).with(user(OWNER))
+            .contentType(MediaType.APPLICATION_JSON).content("{\"citation\":\"Smith 1900\"}"))
+        .andExpect(status().isCreated())
+        .andReturn().getResponse().getContentAsString();
+    return json.readTree(resp).get("id").asInt();
+  }
+
   // Created through the API, which stores the type string as given (no normalization).
   private long relate(long pid, long usageId, Long relatedId, String type, Integer referenceId,
       String page, String remarks) throws Exception {
@@ -292,14 +300,15 @@ class NameRelationCleanupApiIT extends AbstractPostgresIT {
     long original = species(pid, "Aus fus", "Smith, 1900", fam);
     long combination = species(pid, "Bus fus", "(Smith, 1900)", fam);
     long bare = relate(pid, combination, original, "basionym");
-    long referenced = relate(pid, combination, original, "basionym", 7, null, null);
+    int ref = createReference(pid);
+    long referenced = relate(pid, combination, original, "basionym", ref, null, null);
 
     JsonNode p = pair(scan(pid, null), original, combination);
     // the row with the reference is kept, even though the judge kept the first (lower id) one
     JsonNode kept = relation(p, referenced);
     assertThat(kept.get("duplicate").asBoolean()).isFalse();
     assertThat(kept.get("preselected").asBoolean()).isFalse();
-    assertThat(kept.get("referenceId").asInt()).isEqualTo(7);
+    assertThat(kept.get("referenceId").asInt()).isEqualTo(ref);
     JsonNode dup = relation(p, bare);
     assertThat(dup.get("duplicate").asBoolean()).isTrue();
     assertThat(dup.get("preselected").asBoolean()).isTrue();
@@ -333,7 +342,7 @@ class NameRelationCleanupApiIT extends AbstractPostgresIT {
     long bus = species(pid, "Aus bus", "Smith, 1900", fam);
     long buss = species(pid, "Aus buss", "Smith, 1900", fam);
     long bare = relate(pid, buss, bus, "basionym");
-    long referenced = relate(pid, buss, bus, "basionym", 7, null, null);
+    long referenced = relate(pid, buss, bus, "basionym", createReference(pid), null, null);
     long spelling = relate(pid, buss, bus, "spelling correction");
 
     JsonNode p = pair(scan(pid, null), bus, buss);
@@ -633,7 +642,7 @@ class NameRelationCleanupApiIT extends AbstractPostgresIT {
     long bus = species(pid, "Aus bus", "Smith, 1900", fam);
     long buss = species(pid, "Aus buss", "Smith, 1900", fam);
     long bare = relate(pid, buss, bus, "basionym");
-    long referenced = relate(pid, buss, bus, "basionym", 7, null, null);
+    long referenced = relate(pid, buss, bus, "basionym", createReference(pid), null, null);
     long spelling = relate(pid, buss, bus, "spelling correction");
     awaitValidation();
 

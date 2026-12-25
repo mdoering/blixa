@@ -72,3 +72,9 @@ add a basionym relation + a holotype to a name, and a vernacular/distribution to
 Full ColDP columns (lat/long/altitude/host/associatedSequences on TypeMaterial; degreeOfEstablishment/
 pathway/year/season/lifeStage on Distribution; ordinal on Property); GBIF occurrence import (the
 `occurrenceId` field is the hook); area maps; vocab-backed validation of the TEXT vocab fields.
+
+## Addendum: references of child entities
+
+`reference_id` of all six tables is a foreign key since V15 (`ON DELETE SET NULL`), and a request with a
+reference of another project, or none, is a 400 (`ReferenceLinks.require`). V15 cleared links to missing
+references and logged each one in `change` without a user.

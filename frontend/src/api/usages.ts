@@ -187,6 +187,7 @@ export function getAccepted(pid: number, id: number): Promise<NameUsage[]> {
 // Record counts behind each TaxonDetail tab (GET .../usages/{id}/counts); `properties` backs the
 // Biology tab. References aren't counted here -- the usage's own referenceId list already gives it.
 export interface UsageCounts {
+  children: number; // direct children of any status
   synonyms: number;
   nameRelations: number;
   typeMaterial: number;

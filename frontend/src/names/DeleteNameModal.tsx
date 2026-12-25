@@ -1,8 +1,7 @@
 import { Button, Group, Modal, Radio, SegmentedControl, Stack, Text } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { getChildren } from '../api/tree';
-import { searchUsages, type DeleteMode } from '../api/usages';
+import { getUsageCounts, searchUsages, usageCountsKey, type DeleteMode } from '../api/usages';
 import EntitySelect from '../child/EntitySelect';
 
 interface Props {
@@ -15,15 +14,15 @@ interface Props {
 }
 
 // Choose how much to delete (focal only / with synonyms / entire subtree) and, when the focal has
-// accepted children, where those children go (its parent by default, or a searched-for new parent).
+// children, where those children go (its parent by default, or a searched-for new parent).
 export default function DeleteNameModal({ pid, usage, opened, deleting, onClose, onConfirm }: Props) {
-  const isAccepted = (usage.status ?? '').toUpperCase() === 'ACCEPTED';
-  const { data: children } = useQuery({
-    queryKey: ['children', pid, usage.id],
-    queryFn: () => getChildren(pid, usage.id),
-    enabled: opened && isAccepted,
+  const isTaxon = ['ACCEPTED', 'UNASSESSED'].includes((usage.status ?? '').toUpperCase());
+  const { data: counts } = useQuery({
+    queryKey: usageCountsKey(pid, usage.id),
+    queryFn: () => getUsageCounts(pid, usage.id),
+    enabled: opened && isTaxon,
   });
-  const hasChildren = (children ?? []).length > 0;
+  const hasChildren = (counts?.children ?? 0) > 0;
 
   const [mode, setMode] = useState<DeleteMode>('FOCAL_ONLY');
   const [reparentMode, setReparentMode] = useState<'grandparent' | 'choose'>('grandparent');
@@ -52,8 +51,8 @@ export default function DeleteNameModal({ pid, usage, opened, deleting, onClose,
         <Radio.Group value={mode} onChange={(v) => setMode(v as DeleteMode)}>
           <Stack gap="xs">
             <Radio value="FOCAL_ONLY" label="This taxon only" />
-            {isAccepted && <Radio value="WITH_SYNONYMS" label="This taxon and its synonyms" />}
-            {isAccepted && (
+            {isTaxon && <Radio value="WITH_SYNONYMS" label="This taxon and its synonyms" />}
+            {isTaxon && (
               <Radio
                 value="SUBTREE"
                 label="Entire subtree (this taxon, its descendants, and their synonyms)"
@@ -64,7 +63,7 @@ export default function DeleteNameModal({ pid, usage, opened, deleting, onClose,
 
         {showReparent && (
           <Stack gap="xs">
-            <Text size="sm">This taxon has accepted children. Move them to:</Text>
+            <Text size="sm">This taxon has children. Move them to:</Text>
             <SegmentedControl
               value={reparentMode}
               onChange={(v) => setReparentMode(v as 'grandparent' | 'choose')}

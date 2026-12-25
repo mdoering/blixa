@@ -4,8 +4,9 @@ import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
-// Bulk cleanup of the taxon-level child entities for a usage that is no longer accepted. Called from
-// NameUsageService.writeTaxonInfo so both direct status edits and demote drop them (mirrors how
+// Bulk cleanup of the taxon-level child entities for a usage that becomes a synonym. Called, after
+// logging what goes, by ChildRecords.dropTaxonRecords from
+// NameUsageService.writeTaxonInfo, so both direct status edits and demote drop them (mirrors how
 // taxon_info is dropped). See the child-entities spec.
 @Mapper
 public interface TaxonChildMapper {

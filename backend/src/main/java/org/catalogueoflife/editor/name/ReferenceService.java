@@ -37,10 +37,12 @@ public class ReferenceService {
   private final IssueMapper issues;
   private final PdfService pdfService;
   private final ReferenceCitationService citationService;
+  private final ReferenceLinks referenceLinks;
 
   public ReferenceService(ReferenceMapper references, IdSeqMapper idSeq, ProjectService projects,
       AuditService audit, ObjectMapper objectMapper, NameUsageMapper usages, ApplicationEventPublisher events,
-      IssueMapper issues, PdfService pdfService, ReferenceCitationService citationService) {
+      IssueMapper issues, PdfService pdfService, ReferenceCitationService citationService,
+      ReferenceLinks referenceLinks) {
     this.references = references;
     this.idSeq = idSeq;
     this.projects = projects;
@@ -51,6 +53,7 @@ public class ReferenceService {
     this.issues = issues;
     this.pdfService = pdfService;
     this.citationService = citationService;
+    this.referenceLinks = referenceLinks;
   }
 
   // Paged reference listing: optional full-text citation search (q) and optional inclusive year
@@ -200,9 +203,11 @@ public class ReferenceService {
     // ids after the delete below -- capture the array-citing usages BEFORE the delete too, same as
     // citingUsageIds, so both lists are queryable while the reference row still exists.
     List<Integer> arrayCitingUsageIds = usages.findUsageIdsCitingReference(projectId, id);
+    referenceLinks.logCleared(userId, projectId, id);
     if (references.delete(projectId, id) == 0) {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "reference not found");
     }
+    // The links from the usages' own records (distributions, ...) are cleared by their foreign keys.
     // Strip the now-deleted id out of every citing usage's reference_id[] -- without this a ColDP
     // export would keep emitting referenceID for a reference that no longer exists (see
     // NameUsageMapper.removeReferenceIdFromAll's javadoc for why this doesn't bump version).

@@ -106,6 +106,13 @@ public interface LockMapper {
   int deleteByEntity(@Param("projectId") int projectId, @Param("entityType") String entityType,
       @Param("entityId") int entityId);
 
+  @Delete("""
+      DELETE FROM lock WHERE project_id = #{projectId} AND entity_type = #{entityType}
+        AND entity_id = ANY(#{entityIds,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler})
+      """)
+  int deleteByEntities(@Param("projectId") int projectId, @Param("entityType") String entityType,
+      @Param("entityIds") List<Integer> entityIds);
+
   // Test-only: upsertTakeover's ttl is a positive seconds-from-now offset, so a past expires_at
   // can't be seeded through the public API -- this lets LockSweepIT force a row into the expired
   // state deleteExpired() is meant to sweep.

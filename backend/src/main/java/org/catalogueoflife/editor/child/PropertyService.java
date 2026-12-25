@@ -6,6 +6,7 @@ import org.catalogueoflife.editor.child.dto.PropertyRequest;
 import org.catalogueoflife.editor.child.dto.PropertyResponse;
 import org.catalogueoflife.editor.name.IdSeqMapper;
 import org.catalogueoflife.editor.name.NameUsageMapper;
+import org.catalogueoflife.editor.name.ReferenceLinks;
 import org.catalogueoflife.editor.project.ProjectService;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -18,8 +19,9 @@ public class PropertyService extends AbstractChildEntityService<PropertyRequest,
   private final PropertyMapper mapper;
 
   public PropertyService(PropertyMapper mapper, NameUsageMapper usages, IdSeqMapper idSeq,
-      ProjectService projects, AuditService audit, ApplicationEventPublisher events) {
-    super(usages, idSeq, projects, audit, events);
+      ProjectService projects, AuditService audit, ReferenceLinks referenceLinks,
+      ApplicationEventPublisher events) {
+    super(usages, idSeq, projects, audit, referenceLinks, events);
     this.mapper = mapper;
   }
 
@@ -29,4 +31,5 @@ public class PropertyService extends AbstractChildEntityService<PropertyRequest,
   @Override protected void doInsert(int p, int id, int u, PropertyRequest r, int by) { mapper.insert(p, id, u, r, by); }
   @Override protected int doUpdate(int p, int id, PropertyRequest r, int by) { return mapper.update(p, id, r, by); }
   @Override protected int doDelete(int p, int id) { return mapper.delete(p, id); }
+  @Override protected Integer referenceId(PropertyRequest r) { return r.referenceId(); }
 }

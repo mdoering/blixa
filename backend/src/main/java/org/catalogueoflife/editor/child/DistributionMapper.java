@@ -22,6 +22,11 @@ public interface DistributionMapper {
   @Select(SELECT + " WHERE project_id = #{projectId} AND usage_id = #{usageId} ORDER BY id")
   List<DistributionResponse> findByUsage(@Param("projectId") int projectId, @Param("usageId") int usageId);
 
+  @Select(SELECT + " WHERE project_id = #{projectId} AND usage_id = ANY(#{usageIds,"
+      + "typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler}) ORDER BY id")
+  List<DistributionResponse> findByUsages(@Param("projectId") int projectId,
+      @Param("usageIds") List<Integer> usageIds);
+
   @Select(SELECT + " WHERE project_id = #{projectId} ORDER BY id")
   List<DistributionResponse> findByProject(@Param("projectId") int projectId);
 

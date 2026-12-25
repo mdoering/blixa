@@ -2,6 +2,7 @@ package org.catalogueoflife.editor.audit;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -35,14 +36,25 @@ public class AuditService {
     this.currentObjective = currentObjective;
   }
 
+  // Rows per INSERT, far below the driver's limit of 65535 parameters per statement.
+  private static final int BATCH = 500;
+
+  // One changed record: `before` is null for a CREATE, `after` for a DELETE.
+  public record Entry(int entityId, Object before, Object after) {}
+
   @Transactional(propagation = Propagation.MANDATORY)
   public void record(int projectId, int userId, String entityType, int entityId, Operation op,
       Object before, Object after) {
-    Object diffPayload = switch (op) {
-      case CREATE -> Map.of("after", toMap(after));
-      case DELETE -> Map.of("before", toMap(before));
-      case UPDATE -> diffFields(toMap(before), toMap(after));
-    };
+    recordAll(projectId, userId, entityType, op, List.of(new Entry(entityId, before, after)));
+  }
+
+  // Many records of one type changed by the same write, e.g. every name of a deleted subtree. The
+  // history lists the newest first, so the last entry ends up on top.
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void recordAll(int projectId, int userId, String entityType, Operation op, List<Entry> entries) {
+    if (entries.isEmpty()) {
+      return;
+    }
     // Resolves (and validates) the X-Objective-Id header of the current request -- see
     // CurrentObjective. Thrown here (400, unknown/non-open objective), this propagates out of the
     // caller's own @Transactional write method and rolls the whole write back: an edit attributed
@@ -56,15 +68,27 @@ public class AuditService {
     Integer discussionId = RequestContextHolder.getRequestAttributes() != null
         ? currentObjective.resolve(projectId)
         : null;
-    Change c = new Change();
-    c.setProjectId(projectId);
-    c.setUserId(userId);
-    c.setEntityType(entityType);
-    c.setEntityId(entityId);
-    c.setOperation(op.name());
-    c.setDiff(objectMapper.writeValueAsString(diffPayload));
-    c.setDiscussionId(discussionId);
-    changes.insert(c);
+    for (int from = 0; from < entries.size(); from += BATCH) {
+      changes.insertAll(entries.subList(from, Math.min(from + BATCH, entries.size())).stream().map(e -> {
+        Change c = new Change();
+        c.setProjectId(projectId);
+        c.setUserId(userId);
+        c.setEntityType(entityType);
+        c.setEntityId(e.entityId());
+        c.setOperation(op.name());
+        c.setDiff(objectMapper.writeValueAsString(payload(op, e)));
+        c.setDiscussionId(discussionId);
+        return c;
+      }).toList());
+    }
+  }
+
+  private Object payload(Operation op, Entry e) {
+    return switch (op) {
+      case CREATE -> Map.of("after", toMap(e.after()));
+      case DELETE -> Map.of("before", toMap(e.before()));
+      case UPDATE -> diffFields(toMap(e.before()), toMap(e.after()));
+    };
   }
 
   // Accepts either a full domain object (converted to a Map via Jackson) or an already-built Map

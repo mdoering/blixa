@@ -66,8 +66,7 @@ misspelling or a junior synonym.
 2. In **Demote … to a synonym**, check the **Synonym** / **Misapplied** switch at the top.
 3. In the small tree, pick the accepted name it becomes a synonym of. The name you are demoting
    and everything below it are greyed out.
-4. If the name has accepted children, choose where they go under **Its N accepted children —
-   move to:**
+4. If the name has children, choose where they go under **Its N children — move to:**
    - **The new accepted name**: they move under the name you picked.
    - **Its former parent**: they move up one level.
 5. If the name has synonyms of its own, choose what happens to them:
@@ -78,7 +77,8 @@ misspelling or a junior synonym.
 
 The name leaves the tree and shows up on the new accepted name's **Synonyms** tab. Its taxon data
 (vernacular names, distributions, media, estimates and biology) is removed, because a synonym
-can't carry taxon data. Copy anything you want to keep to the accepted name first.
+can't carry taxon data. The dialog lists what will be deleted. Copy anything you want to keep to the
+accepted name first. Deleted records stay readable in the [History](/help/collaborate#history).
 
 **Example (F2):** the playground has *Panthera tigirs*, a misspelt accepted duplicate of the
 tiger. Demote it with **Change status → Synonym**, picking *Panthera tigris* in *Felidae >
@@ -182,8 +182,9 @@ check to scan a whole family or order at once.
 3. Under **Keep as the single accepted name**, choose the name to keep. Blixa preselects the one
    with the most descendants, so the fewest names have to move.
 4. Click **Consolidate**. Every other accepted member is demoted to a synonym of the name you
-   kept, with its children and synonyms moved over. Synonym members are re-pointed to it, and the
-   homotypic relations are saved. The card then disappears.
+   kept, with its children and synonyms moved over. Its taxon data is deleted, as when you
+   [demote](#demote-a-name) it by hand. Synonym members are re-pointed to it, and the homotypic
+   relations are saved. The card then disappears.
 
    Or click **Skip** to leave the conflict alone for now. It comes back the next time you run the
    scan.

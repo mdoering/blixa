@@ -121,3 +121,20 @@ test('shows the resolved entity label as the (linked) title when the backend pro
   // the raw fallback is no longer shown for these.
   expect(screen.queryByText('name_usage #9')).not.toBeInTheDocument();
 });
+
+test('says what kind of record of which name changed', async () => {
+  mockObjectives();
+  server.use(
+    http.get('/api/projects/3/changes', () =>
+      HttpResponse.json([
+        change({ id: 1, entityType: 'distribution', entityId: 5, operation: 'DELETE', entityLabel: 'Aus bus' }),
+        change({ id: 2, entityType: 'synonym_link', entityId: 6, operation: 'CREATE', entityLabel: 'Xus' }),
+        change({ id: 3, entityType: 'type_material', entityId: 7 }),
+      ]),
+    ),
+  );
+  renderPage();
+  expect(await screen.findByText('distribution of Aus bus')).toBeInTheDocument();
+  expect(screen.getByText('synonym link of Xus')).toBeInTheDocument();
+  expect(screen.getByText('type material #7')).toBeInTheDocument();
+});

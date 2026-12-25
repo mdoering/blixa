@@ -25,6 +25,11 @@ public interface NameRelationMapper {
   @Select(SELECT + " WHERE nr.project_id = #{projectId} AND nr.usage_id = #{usageId} ORDER BY nr.id")
   List<NameRelationResponse> findByUsage(@Param("projectId") int projectId, @Param("usageId") int usageId);
 
+  @Select(SELECT + " WHERE nr.project_id = #{projectId} AND nr.usage_id = ANY(#{usageIds,"
+      + "typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler}) ORDER BY nr.id")
+  List<NameRelationResponse> findByUsages(@Param("projectId") int projectId,
+      @Param("usageIds") List<Integer> usageIds);
+
   // Reverse direction: relations other usages hold that point AT this usage (related_usage_id).
   @Select(SELECT + " WHERE nr.project_id = #{projectId} AND nr.related_usage_id = #{usageId} ORDER BY nr.id")
   List<NameRelationResponse> findByRelated(@Param("projectId") int projectId, @Param("usageId") int usageId);

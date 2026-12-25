@@ -1,10 +1,10 @@
-import { Box, Button, Group, Modal, Radio, SegmentedControl, Stack, Text } from '@mantine/core';
+import { Alert, Box, Button, Group, Modal, Radio, SegmentedControl, Stack, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, messageFor } from '../api/client';
-import { getChildren } from '../api/tree';
-import { demoteUsage, getUsage } from '../api/usages';
+import type { NameUsage } from '../api/types';
+import { demoteUsage, getUsage, getUsageCounts, usageCountsKey, type UsageCounts } from '../api/usages';
 import ClassificationTree from './ClassificationTree';
 import type { MoveTarget } from './MoveNameModal';
 import { WithHelp } from '../components/HelpLink';
@@ -19,8 +19,25 @@ export interface DemoteModalProps {
   onClose: () => void;
 }
 
+// The records only a taxon can have, which the backend deletes when the name becomes a synonym.
+function taxonData(node: NameUsage | undefined, counts: UsageCounts | undefined): string[] {
+  const n = (count: number | undefined, one: string, many = `${one}s`) =>
+    count ? [`${count} ${count === 1 ? one : many}`] : [];
+  const biology =
+    node != null &&
+    (node.extinct != null || !!node.environment?.length || !!node.temporalRangeStart || !!node.temporalRangeEnd);
+  return [
+    ...n(counts?.vernaculars, 'vernacular name'),
+    ...n(counts?.distributions, 'distribution'),
+    ...n(counts?.media, 'media item'),
+    ...n(counts?.estimates, 'estimate'),
+    ...n(counts?.properties, 'property', 'properties'),
+    ...(biology ? ['extinct, environment or temporal range'] : []),
+  ];
+}
+
 // acc -> syn: pick the accepted name this becomes a synonym of, choose Synonym vs Misapplied, and —
-// only when they exist — decide where the node's accepted children go and what happens to its own
+// only when they exist — decide where the node's children go and what happens to its own
 // synonyms. Mirrors MoveNameModal's picker (self+subtree greyed) + invalidations. The backend does
 // the whole reshuffle atomically (see NameUsageService.demote).
 export default function DemoteModal({ pid, usage, initialStatus, opened, onClose }: DemoteModalProps) {
@@ -41,23 +58,24 @@ export default function DemoteModal({ pid, usage, initialStatus, opened, onClose
     }
   }, [opened, usage.id, initialStatus]);
 
-  // Node detail (version + how many synonyms it has) and its accepted children (how many move).
+  // Node detail (version + how many synonyms it has), and how many children move and records go.
   const { data: node } = useQuery({
     queryKey: ['usage', pid, usage.id],
     queryFn: () => getUsage(pid, usage.id),
     enabled: opened,
   });
-  const { data: children } = useQuery({
-    queryKey: ['treeChildren', pid, usage.id],
-    queryFn: () => getChildren(pid, usage.id),
+  const { data: counts } = useQuery({
+    queryKey: usageCountsKey(pid, usage.id),
+    queryFn: () => getUsageCounts(pid, usage.id),
     enabled: opened,
   });
-  const childCount = children?.length ?? 0;
+  const childCount = counts?.children ?? 0;
+  const lost = taxonData(node, counts);
   const synCount = node?.synonymIds?.length ?? 0;
 
   const mutation = useMutation({
     mutationFn: () => {
-      if (!node) throw new Error('not loaded');
+      if (!node || !counts) throw new Error('not loaded');
       return demoteUsage(pid, usage.id, {
         acceptedId: targetId as number,
         status,
@@ -135,7 +153,7 @@ export default function DemoteModal({ pid, usage, initialStatus, opened, onClose
 
         {childCount > 0 && (
           <Radio.Group
-            label={`Its ${childCount} accepted child${childCount === 1 ? '' : 'ren'} — move to:`}
+            label={`Its ${childCount} child${childCount === 1 ? '' : 'ren'} — move to:`}
             value={childrenTo}
             onChange={setChildrenTo}
           >
@@ -159,6 +177,13 @@ export default function DemoteModal({ pid, usage, initialStatus, opened, onClose
           </Radio.Group>
         )}
 
+        {lost.length > 0 && (
+          <Alert color="orange" title="Some data will be deleted">
+            A synonym can&apos;t have {lost.join(', ')}. Copy what you want to keep to the accepted name
+            first. The deleted records stay readable in the History.
+          </Alert>
+        )}
+
         {error && (
           <Text c="red" size="sm">
             {error}
@@ -171,7 +196,7 @@ export default function DemoteModal({ pid, usage, initialStatus, opened, onClose
           <Button
             onClick={() => mutation.mutate()}
             loading={mutation.isPending}
-            disabled={targetId == null}
+            disabled={targetId == null || !counts}
           >
             Demote
           </Button>

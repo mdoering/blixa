@@ -324,8 +324,9 @@ export interface Change {
   diff: string;
   discussionId: number | null;
   discussionTitle: string | null;
-  // A resolved human label for the entity (name_usage scientific name + authorship, or a reference
-  // citation), or null for other/deleted entities (the UI falls back to "<entityType> #<id>").
+  // A resolved human label: a name's scientific name + authorship, a reference's citation, or for a
+  // record of a name (synonym link, distribution, …) that name. Null if it can't be told (the UI
+  // falls back to "<entityType> #<id>").
   entityLabel: string | null;
 }
 

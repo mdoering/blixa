@@ -10,9 +10,7 @@ const usage = { id: 1, scientificName: 'Panthera', status: 'ACCEPTED' };
 test('subtree mode hides the reparent choice and confirms SUBTREE', async () => {
   const onConfirm = vi.fn();
   server.use(
-    http.get('/api/projects/9/tree/children/1', () =>
-      HttpResponse.json([{ id: 2, scientificName: 'Panthera leo', rank: 'species', status: 'ACCEPTED' }]),
-    ),
+    http.get('/api/projects/9/usages/1/counts', () => HttpResponse.json({ children: 1 })),
   );
   renderWithProviders(
     <DeleteNameModal pid={9} usage={usage} opened onClose={() => {}} onConfirm={onConfirm} />,
@@ -32,9 +30,7 @@ test('subtree mode hides the reparent choice and confirms SUBTREE', async () => 
 test('reparenting to a searched-for taxon passes reparentTo', async () => {
   const onConfirm = vi.fn();
   server.use(
-    http.get('/api/projects/9/tree/children/1', () =>
-      HttpResponse.json([{ id: 2, scientificName: 'Panthera leo', rank: 'species', status: 'ACCEPTED' }]),
-    ),
+    http.get('/api/projects/9/usages/1/counts', () => HttpResponse.json({ children: 1 })),
     http.get('/api/projects/9/usages', () =>
       HttpResponse.json({
         items: [{ id: 5, scientificName: 'Felis', authorship: null, rank: 'genus', status: 'ACCEPTED', version: 0 }],
@@ -53,4 +49,13 @@ test('reparenting to a searched-for taxon passes reparentTo', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
   await waitFor(() => expect(onConfirm).toHaveBeenCalledWith('FOCAL_ONLY', 5));
+});
+
+test('an unassessed taxon gets the same choices as an accepted one', async () => {
+  server.use(http.get('/api/projects/9/usages/1/counts', () => HttpResponse.json({ children: 3 })));
+  renderWithProviders(
+    <DeleteNameModal pid={9} usage={{ ...usage, status: 'UNASSESSED' }} opened onClose={() => {}} onConfirm={() => {}} />,
+  );
+  expect(await screen.findByText(/Move them to/)).toBeInTheDocument();
+  expect(screen.getByRole('radio', { name: /Entire subtree/ })).toBeInTheDocument();
 });
