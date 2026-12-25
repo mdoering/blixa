@@ -143,10 +143,15 @@ link and choose **Update *Acinonyx jubatus***.
 
 - The two subtree modes import at most **500 name usages** per run. A bigger subtree is refused
   with "subtree too large … pick a smaller root or use ColDP import".
-- The import does **no matching**: it just adds records. Importing the same taxon twice creates
-  duplicates, and references are not merged with ones you already have. Use
+- **Repeating an import is safe**: what an earlier import added in the same place is recognised by its
+  ChecklistBank identifier and left as it is; only what is missing is added. References already
+  imported from the same dataset are reused.
+- There is no other matching. A name that sits elsewhere in your project is added again. Use
   [Merge selected names](/help/merge#merge-selected-names) to clean up afterwards.
-- Each record is saved as it goes. If an import fails halfway, what was already imported stays.
+- The source must be an accepted or provisionally accepted taxon, not a synonym.
+- An accepted name can't sit below an unassessed one. If ChecklistBank has it below a provisionally
+  accepted taxon, it is placed under the next accepted taxon above, and the summary says so.
+- An import is saved as a whole. If it fails, nothing is imported.
 
 For whole checklists or large groups, export a ColDP archive from ChecklistBank and import it as a
 new project ([Start a checklist](/help/start-a-checklist)). Then bring it into your project with a

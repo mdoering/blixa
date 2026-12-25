@@ -54,6 +54,17 @@ public interface ReferenceMapper {
   @ResultMap("referenceResult")
   List<Reference> findByIds(@Param("projectId") int projectId, @Param("ids") List<Integer> ids);
 
+  // The references with any of these identifiers, e.g. "col:1234", the oldest first.
+  @Select("""
+      SELECT * FROM reference
+      WHERE project_id = #{projectId}
+        AND alternative_id && #{identifiers,typeHandler=org.catalogueoflife.editor.name.StringArrayTypeHandler}
+      ORDER BY id
+      """)
+  @ResultMap("referenceResult")
+  List<Reference> findByIdentifiers(@Param("projectId") int projectId,
+      @Param("identifiers") List<String> identifiers);
+
   @Select("SELECT id FROM reference WHERE project_id = #{projectId} ORDER BY id")
   List<Integer> findIds(@Param("projectId") int projectId);
 

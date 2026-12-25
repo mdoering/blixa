@@ -23,6 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 class AccSynWorkflowIT extends AbstractPostgresIT {
 
   @Autowired MockMvc mvc;
+  @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
   @Autowired AppUserService users;
   @Autowired ObjectMapper json;
 
@@ -229,6 +230,28 @@ class AccSynWorkflowIT extends AbstractPostgresIT {
         .andExpect(status().isBadRequest());
     mvc.perform(get("/api/projects/" + pid + "/usages/" + sp1))
         .andExpect(jsonPath("$.status").value("UNASSESSED"));
+  }
+
+  @Test
+  void anImportedNameBelowAnUnassessedParentCanBeEdited() throws Exception {
+    ensureUser("accsynOwner");
+    long pid = createProject("accsynimported");
+    long genus = createUsage(pid, "Aus", "genus", "accepted", null);
+    long species = createUsage(pid, "Aus bus", "species", "accepted", genus);
+    // what an archive can bring in, but nobody can set up here
+    jdbc.update("UPDATE name_usage SET status = 'UNASSESSED' WHERE project_id = ? AND id = ?", pid, genus);
+
+    for (long[] usage : new long[][] {{genus, 0}, {species, genus}}) {
+      boolean isGenus = usage[0] == genus;
+      mvc.perform(put("/api/projects/" + pid + "/usages/" + usage[0]).with(csrf())
+              .contentType(MediaType.APPLICATION_JSON)
+              .content("{\"scientificName\":\"" + (isGenus ? "Aus" : "Aus bus") + "\",\"rank\":\""
+                  + (isGenus ? "genus" : "species") + "\",\"status\":\"" + (isGenus ? "UNASSESSED" : "ACCEPTED")
+                  + "\",\"parentId\":" + (isGenus ? "null" : genus) + ",\"remarks\":\"edited\",\"version\":"
+                  + version(pid, usage[0]) + "}"))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.remarks").value("edited"));
+    }
   }
 
   @Test

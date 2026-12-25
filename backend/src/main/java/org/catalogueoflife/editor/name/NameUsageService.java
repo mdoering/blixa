@@ -269,12 +269,16 @@ public class NameUsageService {
     // See TreeMapper.lockProject: serializes against concurrent moves/creates/updates that touch this
     // project's tree while we check the parent, and the children on a status change, below.
     tree.lockProject(projectId);
-    if (req.parentId() != null) {
-      requireValidParent(projectId, id, req.parentId(), status);
-    }
-    // Becoming UNASSESSED must not strand accepted children under an unassessed parent.
-    requireNoAcceptedChildrenIfUnassessed(projectId, id, status);
     NameUsage u = requireInProject(projectId, id);
+    // Only for a new parent or status: an imported name may sit below an unassessed parent, or have
+    // accepted children while unassessed itself, and must stay editable.
+    if (u.getStatus() != status || !Objects.equals(u.getParentId(), req.parentId())) {
+      if (req.parentId() != null) {
+        requireValidParent(projectId, id, req.parentId(), status);
+      }
+      // Becoming UNASSESSED must not strand accepted children under an unassessed parent.
+      requireNoAcceptedChildrenIfUnassessed(projectId, id, status);
+    }
     // A plain status edit may only move WITHIN a group (accepted<->unassessed, synonym<->misapplied):
     // crossing the taxon<->synonym boundary must reassign children and set/clear the accepted link,
     // which only demote()/promote() do -- a generic update can't, and silently applying it would

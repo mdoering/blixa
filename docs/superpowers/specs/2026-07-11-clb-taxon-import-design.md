@@ -2,20 +2,25 @@
 
 **Status:** approved (brainstorm) · **Date:** 2026-07-11
 
+> **Changed 2026-12-25.** The import is one transaction: everything is fetched first, then all or
+> nothing is written. Repeating it adds nothing twice. Names below the focal name, its synonyms and
+> references are recognised by their CLB identifier, records of a name by their content. The import is
+> logged in the change history. A synonym is refused as the source of a subtree, and an accepted name
+> below a provisionally accepted one goes to the nearest accepted ancestor, with a message.
+
 ## Context & goal
 
 A lightweight, **synchronous** "pull straight in" tool: from a project taxon, fetch a chosen taxon
 (a genus subtree, or a single species with all its info) from a ChecklistBank dataset via CLB's JSON
 API and **insert it directly** into the project. Unlike the ColDP import + supervised merge, this is
 for **pointy** imports of single names or small groups — no async export/download, no staging project,
-no name-matching, no merge review, **no transaction**. References may duplicate against the target;
-that's acceptable — a future reference-dedup tool reconciles them.
+no name-matching, no merge review.
 
 ## Non-goals
 
-- **No name-matching / merge / reconciliation.** A re-pull duplicates (the supervised-merge + ColDP
-  route is the reconciling path). This tool is deliberately "just add it".
-- No reference deduplication (refs are inserted as-is; a later dedup/merge tool handles it).
+- **No name-matching / merge / reconciliation** beyond recognising what an earlier import added in the
+  same place. The supervised merge + ColDP route is the reconciling path.
+- No reference deduplication other than by CLB identifier.
 - No async job / progress polling — it's synchronous and small (with a size cap).
 - No bulk/whole-dataset import (that's the ColDP import).
 
@@ -76,13 +81,12 @@ already encodes).
   - For each gathered usage: map its `UsageInfo` → our create path — insert the accepted name (parent
     = focal for a mode-A/B root, else its already-inserted parent), its synonyms (`synonym_accepted`
     links), and the chosen child entities (accepted-only guard for the 5 taxon-scoped). References are
-    inserted (deduped **within this pull** by CLB ref id; may duplicate existing target refs — allowed).
+    inserted once per CLB ref id, also across imports.
     Carry the CLB source id as a provenance CURIE: `col:<id>` when the dataset is the COL release, else
     `<datasetKey>:<id>`.
   - **Mode C:** attach the selected taxon's synonyms + chosen infos to the **focal** usage (no accepted
     children); respects the entity-type selection.
-  - **No transaction** — inserts commit as they go (small, additive; a partial failure leaves what was
-    inserted + a clear error). Reuse `NameUsageService`/the raw mappers, the child mappers,
+  - **One transaction** under the tree lock, after all CLB calls. Uses the raw mappers, the child mappers,
     `ReferenceMapper`, `IdSeqMapper`, `SynonymAcceptedMapper`, `TaxonInfoMapper`.
   - Returns a summary: counts (name-usages, synonyms, references, per child type) + any per-record issues.
 - **Endpoint:** `POST /api/projects/{pid}/usages/{focalId}/clb-import`
@@ -116,13 +120,13 @@ already encodes).
 ## Build phases
 
 1. **`ClbImportClient` + mapping** — the CLB read client + api-model→our-model mapping (unit/mock).
-2. **`ClbImportService` + endpoint** — the three modes, size cap, provenance, no-transaction insert; IT.
+2. **`ClbImportService` + endpoint** — the three modes, size cap, provenance, insert; IT.
 3. **Frontend** — context-menu entry + `ClbImportModal` (URL paste + suggest pickers + modes + entity
    picker) + suggest proxy endpoints.
 
 ## Caveats / future
 
-- **Duplication on re-pull** is by design (no matching); the reconciling path is ColDP import +
+- A name that sits elsewhere in the project is added again; the reconciling path is ColDP import +
   supervised merge. A future **reference-dedup tool** (see `features.md#tools`) cleans up duplicated refs.
 - Size cap keeps it "pointy"; a large subtree should go through the ColDP-export→import→merge route.
 - CLB reads assume public datasets (no auth); a private dataset would need a token — out of scope now.

@@ -100,6 +100,16 @@ public interface NameUsageMapper {
   List<Integer> findChildIdsWithStatus(@Param("projectId") int projectId,
       @Param("parentId") int parentId, @Param("status") String status);
 
+  // The direct child of a taxon that has this identifier, e.g. "col:6W3C4"; the oldest if several do.
+  @Select("""
+      SELECT * FROM name_usage
+      WHERE project_id = #{projectId} AND parent_id = #{parentId} AND #{identifier} = ANY(alternative_id)
+      ORDER BY id LIMIT 1
+      """)
+  @ResultMap("nameUsageResult")
+  NameUsage findChildByIdentifier(@Param("projectId") int projectId, @Param("parentId") int parentId,
+      @Param("identifier") String identifier);
+
   // The same full-row projection findByIdInProject uses (including the taxon_info LEFT JOIN), but
   // for every usage in the project rather than a single id, id-ordered for a stable/deterministic
   // file -- ColDP export's NameUsage.tsv source (coldp/export/NameUsageColdpWriter.write).

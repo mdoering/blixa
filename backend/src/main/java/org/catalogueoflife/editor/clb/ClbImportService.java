@@ -8,10 +8,15 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.IntConsumer;
 import java.util.function.UnaryOperator;
+import org.catalogueoflife.editor.audit.AuditService;
+import org.catalogueoflife.editor.audit.Operation;
 import org.catalogueoflife.editor.child.DistributionMapper;
 import org.catalogueoflife.editor.child.EstimateMapper;
 import org.catalogueoflife.editor.child.MediaMapper;
@@ -21,19 +26,14 @@ import org.catalogueoflife.editor.child.TypeMaterialMapper;
 import org.catalogueoflife.editor.child.VernacularMapper;
 import org.catalogueoflife.editor.child.dto.DistributionRequest;
 import org.catalogueoflife.editor.child.dto.EstimateRequest;
-import org.catalogueoflife.editor.child.dto.MediaRequest;
 import org.catalogueoflife.editor.child.dto.NameRelationRequest;
 import org.catalogueoflife.editor.child.dto.PropertyRequest;
 import org.catalogueoflife.editor.child.dto.TypeMaterialRequest;
 import org.catalogueoflife.editor.child.dto.VernacularRequest;
-import org.catalogueoflife.editor.clb.ClbUsageMapper.MappedDistribution;
-import org.catalogueoflife.editor.clb.ClbUsageMapper.MappedEstimate;
 import org.catalogueoflife.editor.clb.ClbUsageMapper.MappedImport;
 import org.catalogueoflife.editor.clb.ClbUsageMapper.MappedNameRelation;
-import org.catalogueoflife.editor.clb.ClbUsageMapper.MappedProperty;
 import org.catalogueoflife.editor.clb.ClbUsageMapper.MappedTypeMaterial;
 import org.catalogueoflife.editor.clb.ClbUsageMapper.MappedUsage;
-import org.catalogueoflife.editor.clb.ClbUsageMapper.MappedVernacular;
 import org.catalogueoflife.editor.clb.dto.ClbCopyRequest;
 import org.catalogueoflife.editor.clb.dto.ClbCopyResult;
 import org.catalogueoflife.editor.clb.dto.ClbImportRequest;
@@ -42,76 +42,48 @@ import org.catalogueoflife.editor.clb.dto.ClbImportSummary.ClbImportIssue;
 import org.catalogueoflife.editor.name.IdSeqMapper;
 import org.catalogueoflife.editor.name.NameUsage;
 import org.catalogueoflife.editor.name.NameUsageMapper;
-import org.catalogueoflife.editor.name.NameUsageService;
 import org.catalogueoflife.editor.name.Reference;
 import org.catalogueoflife.editor.name.ReferenceMapper;
 import org.catalogueoflife.editor.name.Status;
+import org.catalogueoflife.editor.name.SynAccLink;
 import org.catalogueoflife.editor.name.SynonymAcceptedMapper;
 import org.catalogueoflife.editor.name.TaxonInfoMapper;
+import org.catalogueoflife.editor.name.UsageLinks;
 import org.catalogueoflife.editor.parse.NameParserService;
 import org.catalogueoflife.editor.project.Project;
 import org.catalogueoflife.editor.project.ProjectMapper;
 import org.catalogueoflife.editor.project.ProjectService;
 import org.catalogueoflife.editor.project.Role;
-import org.catalogueoflife.editor.validation.ValidationService;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.catalogueoflife.editor.tree.TreeMapper;
+import org.catalogueoflife.editor.validation.BulkValidationEvent;
+import org.gbif.nameparser.api.NomCode;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.ObjectMapper;
 
-// Direct CLB Taxon Import (Task 2): fetches the chosen CLB taxon/taxa (via ClbImportClient,
-// mapped through ClbUsageMapper) and inserts them straight into a project, under an EXISTING
-// focal (already-ACCEPTED) usage -- see ImportMode's own javadoc for the three modes. This is
-// deliberately the SAME insert shape as the ColDP import's own load (coldp/imprt/
-// ImportRunService): app-allocated ids via IdSeqMapper, raw mapper inserts (NameUsageMapper/
-// SynonymAcceptedMapper/TaxonInfoMapper/ReferenceMapper/the 7 child mappers) rather than going
-// through NameUsageService/AbstractChildEntityService (no audit trail, no per-row
-// ValidationEvent as each row is inserted -- a CLB import is small and additive, not a bulk
-// archive load), and NameParserService.parseInto as the same safety net that (re-)derives the
-// atomized name fields ImportRunService.insertPrimaryUsage relies on. Same as ColDP import
-// though, a best-effort post-import validation pass DOES run at the end (see importFromClb's
-// final revalidateTouched call) so imported usages still show up in the Issues panel without
-// needing an unrelated edit to trigger a revalidate.
+// Imports a taxon of ChecklistBank straight into a project, below an accepted name or, with
+// UPDATE_FOCAL, its records onto that name. See ImportMode.
 //
-// The one structural difference from ColDP import: THIS insert is always top-down under an
-// existing parent, so a gathered usage's parent (either the focal usage itself, or an
-// already-inserted sibling higher in the gathered set) is always known and already has a new id
-// by the time we get to it (see gather()'s BFS, which visits parents strictly before children) --
-// unlike ImportRunService's two-phase insert (parent_id left null, patched in a second pass), so
-// parent_id is simply set at insert time here, no Pass 2 needed.
-//
-// No @Transactional anywhere in this class, deliberately: per the design brief, a CLB import is
-// small and additive, so each mapper call is left to commit as it goes (MyBatis-Spring's
-// SqlSessionTemplate auto-commits per statement when there is no ambient Spring transaction --
-// the same "a non-transactional straight call is fine" contract MergeApplyService.
-// applyNonTransactional's own javadoc documents, just without that class's extra batching, which
-// exists there only because a full-project merge can be orders of magnitude bigger than a CLB
-// taxon subtree). A failure partway through leaves whatever was already inserted in place rather
-// than rolling back -- exactly the "small, additive" contract calls for.
+// Everything is fetched before the first record is written, and all is written in one transaction
+// under the tree lock: a failed import leaves nothing behind. Repeating an import adds nothing twice.
+// A name already at the place it would go to, a synonym already linked, a reference already in the
+// project (all recognised by their CLB identifier) and equal records of a name are left as they are.
+// There is no other matching: a name that sits elsewhere in the project is added again.
 @Service
 public class ClbImportService {
 
-  private static final Logger log = LoggerFactory.getLogger(ClbImportService.class);
-
-  // id_seq entity strings -- MUST match NameUsageService.ENTITY / ReferenceService.ENTITY / each
-  // AbstractChildEntityService subclass's own entity() (see ImportRunService's identical
-  // constants and javadoc for why: id_seq's per-(project, entity) counter is shared with every
-  // other writer of that entity).
+  // The names of the id counters and of the history's entity types.
   private static final String NAME_USAGE_ENTITY = "name_usage";
   private static final String REFERENCE_ENTITY = "reference";
-  private static final String DISTRIBUTION_ENTITY = "distribution";
-  private static final String VERNACULAR_ENTITY = "vernacular";
-  private static final String MEDIA_ENTITY = "media";
-  private static final String ESTIMATE_ENTITY = "estimate";
-  private static final String PROPERTY_ENTITY = "property";
-  private static final String TYPE_MATERIAL_ENTITY = "type_material";
   private static final String NAME_RELATION_ENTITY = "name_relation";
+  private static final String TYPE_MATERIAL_ENTITY = "type_material";
 
-  // ClbImportRequest.entityTypes' own vocabulary (see its javadoc) -- distinct from the id_seq
-  // ENTITY constants above (e.g. "typeMaterial" here vs "type_material" there): these are what a
-  // caller actually sends over the wire.
+  // What ClbImportRequest.entityTypes can hold, see there.
   private static final String T_SYNONYMS = "synonyms";
   private static final String T_VERNACULAR = "vernacular";
   private static final String T_DISTRIBUTION = "distribution";
@@ -140,13 +112,13 @@ public class ClbImportService {
   private final PropertyMapper properties;
   private final TypeMaterialMapper typeMaterials;
   private final NameRelationMapper nameRelations;
-  private final ValidationService validationService;
+  private final TreeMapper tree;
+  private final AuditService audit;
+  private final UsageLinks usageLinks;
+  private final ApplicationEventPublisher events;
+  private final ObjectMapper json;
+  private final TransactionTemplate txTemplate;
   private final int maxUsages;
-  // Same configured key ClbMatchClient.defaultColDataset()/ColMatchService use for "the" COL
-  // dataset (coldp.col.match-dataset, normally 3LXR) -- read independently here (rather than
-  // injecting ClbMatchClient just for its getter) purely so the provenance-scope decision below
-  // stays in lock-step with whatever that shared property is configured to, without adding an
-  // unrelated network-client dependency to this service.
   private final String colDataset;
 
   public ClbImportService(ClbImportClient client, ProjectService projects, ProjectMapper projectMapper,
@@ -154,7 +126,8 @@ public class ClbImportService {
       TaxonInfoMapper taxonInfo, ReferenceMapper references, NameParserService parser,
       DistributionMapper distributions, VernacularMapper vernaculars, MediaMapper media,
       EstimateMapper estimates, PropertyMapper properties, TypeMaterialMapper typeMaterials,
-      NameRelationMapper nameRelations, ValidationService validationService,
+      NameRelationMapper nameRelations, TreeMapper tree, AuditService audit, UsageLinks usageLinks,
+      ApplicationEventPublisher events, ObjectMapper json, PlatformTransactionManager txManager,
       @Value("${coldp.clb-import.max-usages:500}") int maxUsages,
       @Value("${coldp.col.match-dataset:3LXR}") String colDataset) {
     this.client = client;
@@ -173,7 +146,12 @@ public class ClbImportService {
     this.properties = properties;
     this.typeMaterials = typeMaterials;
     this.nameRelations = nameRelations;
-    this.validationService = validationService;
+    this.tree = tree;
+    this.audit = audit;
+    this.usageLinks = usageLinks;
+    this.events = events;
+    this.json = json;
+    this.txTemplate = new TransactionTemplate(txManager);
     this.maxUsages = maxUsages;
     this.colDataset = colDataset;
   }
@@ -262,18 +240,15 @@ public class ClbImportService {
     return candidates.get(0).getId();
   }
 
-  // `focalBundleFilter` narrows the fetched bundle in UPDATE_FOCAL mode, a non-null `publishedInSink`
-  // receives the id of the (newly inserted) published-in reference of the CLB name, and
-  // `preResolvedUsageIds` (CLB usage id -> our existing usage id, filled by the filter) lets name
-  // relations point at usages already in the project -- all only used by copyFromClb.
+  // The last three are for copyFromClb: `focalBundleFilter` narrows what was fetched, a non-null
+  // `publishedInSink` receives the id of the CLB name's published-in reference, and
+  // `preResolvedUsageIds` (CLB usage id -> ours, filled by the filter) lets name relations point to
+  // names already in the project.
   private ClbImportSummary importFromClb(int userId, int projectId, int focalUsageId, ClbImportRequest req,
       UnaryOperator<MappedImport> focalBundleFilter, IntConsumer publishedInSink,
       Map<String, Integer> preResolvedUsageIds) {
     Project project = requireEditorProject(userId, projectId);
-    NameUsage focal = usages.findByIdInProject(projectId, focalUsageId);
-    if (focal == null || focal.getStatus() != Status.ACCEPTED) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "focal usage not found or not accepted");
-    }
+    requireFocal(projectId, focalUsageId);
     if (req.mode() == null) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "mode is required");
     }
@@ -282,190 +257,414 @@ public class ClbImportService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "datasetKey and sourceTaxonId are required");
     }
 
-    String scope = scopeFor(req.datasetKey());
-    List<ClbImportIssue> issues = new ArrayList<>();
-    Map<String, Integer> refIdMap = new HashMap<>();
-    Map<String, Integer> usageIdMap = new HashMap<>();
-    Map<String, Integer> nameIdMap = new HashMap<>();
-    Map<String, Integer> childCounts = new LinkedHashMap<>();
-    CHILD_TYPES.forEach(t -> childCounts.put(t, 0));
-    // Every usage this import touches -- the focal usage itself (a mode-A/B import attaches new
-    // children to it, and mode C writes straight onto it) plus every newly-inserted usage
-    // (accepted AND synonym) -- collected so the best-effort revalidateTouched pass at the end of
-    // each branch below can give every one of them a fresh ValidationEvent (see this class's own
-    // header comment and revalidateTouched's javadoc for why: raw mapper inserts carry none).
-    Set<Integer> touched = new LinkedHashSet<>();
-    touched.add(focalUsageId);
-    // Fix 1: name relations collected here (by insertChildEntities) instead of inserted inline --
-    // see insertPendingNameRelations' own javadoc for why relatedUsageId specifically needs to wait
-    // for the WHOLE import's usageIdMap, not just this one bundle's.
-    List<PendingNameRelation> pendingNameRelations = new ArrayList<>();
-
-    if (req.mode() == ImportMode.UPDATE_FOCAL) {
-      MappedImport bundle = focalBundleFilter.apply(
-          ClbUsageMapper.toCreateRequest(client.usageInfo(req.datasetKey(), req.sourceTaxonId())));
-      RefResolver refResolver = new RefResolver(projectId, userId, scope, bundle.references(), refIdMap);
-      MappedUsage mu = bundle.usage();
-      if (mu.usage() == null) {
-        issues.add(new ClbImportIssue(NAME_USAGE_ENTITY, mu.clbUsageId(), "CLB usage has no name — skipped"));
+    boolean update = req.mode() == ImportMode.UPDATE_FOCAL;
+    Gathered gathered = update ? new Gathered(List.of(req.sourceTaxonId()), Map.of())
+        : gather(req.datasetKey(), req.sourceTaxonId(), req.mode());
+    Map<String, MappedImport> bundles = new LinkedHashMap<>();
+    for (String id : gathered.orderedIds()) {
+      bundles.put(id, ClbUsageMapper.toCreateRequest(client.usageInfo(req.datasetKey(), id)));
+    }
+    if (req.mode() == ImportMode.TAXON_SUBTREE) {
+      NameUsage root = bundles.get(req.sourceTaxonId()).usage().usage();
+      if (root != null && !root.getStatus().isTaxon()) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, root.getScientificName()
+            + " is a synonym in ChecklistBank: pick its accepted name to import it with its children");
+      }
+    }
+    return txTemplate.execute(tx -> {
+      tree.lockProject(projectId);
+      requireFocal(projectId, focalUsageId); // it may have changed during the fetch
+      Import run = new Import(projectId, userId, focalUsageId, project.getNomCode(), req,
+          update ? List.of(focalBundleFilter.apply(bundles.get(req.sourceTaxonId()))) : List.copyOf(bundles.values()));
+      if (update) {
+        run.updateFocal(publishedInSink, preResolvedUsageIds);
       } else {
-        // The source's own usage/name CLB ids now stand in for the FOCAL usage: any TypeMaterial/
-        // NameRelation entry the bundle carries against them (see insertChildEntities) must attach
-        // to the focal usage, not a new one -- there is no new "accepted usage" insert in this mode.
-        usageIdMap.put(mu.clbUsageId(), focalUsageId);
-        nameIdMap.put(mu.clbNameId(), focalUsageId);
-        usageIdMap.putAll(preResolvedUsageIds);
+        run.addTree(gathered.parentOf());
+      }
+      return run.finish();
+    });
+  }
+
+  private void requireFocal(int projectId, int focalUsageId) {
+    NameUsage focal = usages.findByIdInProject(projectId, focalUsageId);
+    if (focal == null || focal.getStatus() != Status.ACCEPTED) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "focal usage not found or not accepted");
+    }
+  }
+
+  // One import, within its transaction.
+  private final class Import {
+
+    private final int projectId;
+    private final int userId;
+    private final int focalId;
+    private final NomCode nomCode;
+    private final String scope;
+    private final Set<String> types;
+    // Without a choice of types, a new name comes with everything and an existing one gets nothing.
+    private final boolean allByDefault;
+    private final List<MappedImport> bundles;
+
+    // CLB id -> our id
+    private final Map<String, Integer> refIds = new HashMap<>();
+    private final Map<String, Integer> usageIds = new HashMap<>();
+    private final Map<String, Integer> nameIds = new HashMap<>();
+    private final Map<String, Reference> sourceRefs = new HashMap<>();
+    private final Map<Integer, Status> status = new HashMap<>();
+    // Names that were in the project before, whose records are checked not to be added again.
+    private final Set<Integer> existing = new HashSet<>();
+    private final Set<Integer> touched = new LinkedHashSet<>();
+    private final List<PendingRelation> relations = new ArrayList<>();
+
+    private final Map<String, List<AuditService.Entry>> added = new LinkedHashMap<>();
+    private final List<SynAccLink> links = new ArrayList<>();
+    private final Map<String, Integer> childCounts = new LinkedHashMap<>();
+    private final List<ClbImportIssue> issues = new ArrayList<>();
+    private int names;
+    private int synonyms;
+    private int newRefs;
+    private int present;
+
+    Import(int projectId, int userId, int focalId, NomCode nomCode, ClbImportRequest req,
+        List<MappedImport> bundles) {
+      this.projectId = projectId;
+      this.userId = userId;
+      this.focalId = focalId;
+      this.nomCode = nomCode;
+      this.scope = scopeFor(req.datasetKey());
+      this.types = req.entityTypes() == null ? Set.of() : req.entityTypes();
+      this.allByDefault = req.mode() != ImportMode.UPDATE_FOCAL;
+      this.bundles = bundles;
+      CHILD_TYPES.forEach(t -> childCounts.put(t, 0));
+      existing.add(focalId);
+      touched.add(focalId);
+      status.put(focalId, Status.ACCEPTED);
+      bundles.forEach(b -> b.references().forEach(sourceRefs::putIfAbsent));
+      List<String> identifiers = sourceRefs.keySet().stream().map(this::identifier).toList();
+      for (Reference r : identifiers.isEmpty() ? List.<Reference>of()
+          : references.findByIdentifiers(projectId, identifiers)) {
+        r.getAlternativeId().stream().filter(identifiers::contains)
+            .forEach(i -> refIds.putIfAbsent(i.substring(scope.length() + 1), r.getId()));
+      }
+    }
+
+    void updateFocal(IntConsumer publishedInSink, Map<String, Integer> preResolvedUsageIds) {
+      MappedImport b = bundles.get(0);
+      MappedUsage source = b.usage();
+      if (source.usage() == null) {
+        issues.add(new ClbImportIssue(NAME_USAGE_ENTITY, source.clbUsageId(), "CLB usage has no name — skipped"));
+      } else {
+        // The records of the CLB name go to the focal name.
+        usageIds.put(source.clbUsageId(), focalId);
+        nameIds.put(source.clbNameId(), focalId);
+        usageIds.putAll(preResolvedUsageIds);
         if (publishedInSink != null) {
-          Integer refId = refResolver.resolve(mu.clbPublishedInReferenceId());
+          Integer refId = reference(source.clbPublishedInReferenceId());
           if (refId != null) publishedInSink.accept(refId);
         }
       }
+      addRecords(b, focalId);
+    }
 
-      int synonymCount = 0;
-      if (included(req.entityTypes(), T_SYNONYMS, false)) {
-        synonymCount = insertSynonyms(projectId, userId, project, scope, bundle, focalUsageId,
-            refResolver, usageIdMap, nameIdMap, touched, issues);
+    void addTree(Map<String, String> parentOf) {
+      for (MappedImport b : bundles) {
+        MappedUsage source = b.usage();
+        String clbId = source.clbUsageId();
+        NameUsage u = source.usage();
+        if (u == null) {
+          issues.add(new ClbImportIssue(NAME_USAGE_ENTITY, clbId, "CLB usage has no name — skipped"));
+          continue;
+        }
+        if (!u.getStatus().isTaxon()) {
+          issues.add(new ClbImportIssue(NAME_USAGE_ENTITY, clbId,
+              u.getScientificName() + " is a synonym in ChecklistBank — skipped"));
+          continue;
+        }
+        int parent = parentFor(clbId, u, parentOf);
+        NameUsage here = existing.contains(parent) ? usages.findChildByIdentifier(projectId, parent, identifier(clbId))
+            : null;
+        if (here != null) {
+          // from an earlier import, together with its records
+          known(source, here.getId(), here.getStatus());
+          existing.add(here.getId());
+          present++;
+          continue;
+        }
+        u.setParentId(parent);
+        addName(source);
+        if (hasTaxonInfo(u)) {
+          taxonInfo.upsert(projectId, u.getId(), u.getExtinct(), u.getEnvironment(), u.getTemporalRangeStart(),
+              u.getTemporalRangeEnd());
+        }
+        names++;
+        addRecords(b, u.getId());
       }
-      // Mode C's target is always the focal usage, guaranteed ACCEPTED by the guard above, so the
-      // 5 taxon-scoped child types are always eligible here (no accepted-only skip needed).
-      insertChildEntities(projectId, userId, bundle, focalUsageId, true, usageIdMap, nameIdMap, refResolver,
-          req.entityTypes(), false, childCounts, issues, pendingNameRelations);
-      insertPendingNameRelations(projectId, userId, pendingNameRelations, usageIdMap, childCounts, issues);
-      revalidateTouched(projectId, touched);
-      return new ClbImportSummary(0, synonymCount, refIdMap.size(), childCounts, issues);
-    }
-
-    Gathered gathered = gather(req.datasetKey(), req.sourceTaxonId(), req.mode());
-
-    Map<String, MappedImport> bundleByClbId = new LinkedHashMap<>();
-    for (String id : gathered.orderedIds()) {
-      bundleByClbId.put(id, ClbUsageMapper.toCreateRequest(client.usageInfo(req.datasetKey(), id)));
-    }
-    // Fix 2: no upfront insert here -- refsById is just the merged CLB-id -> Reference LOOKUP the
-    // on-demand RefResolver below draws from (first-seen wins on a shared id across bundles, same as
-    // the old eager insertReferences pass used, just deferred instead of inserted immediately).
-    Map<String, Reference> refsById = new LinkedHashMap<>();
-    for (MappedImport b : bundleByClbId.values()) {
-      b.references().forEach(refsById::putIfAbsent);
-    }
-    RefResolver refResolver = new RefResolver(projectId, userId, scope, refsById, refIdMap);
-
-    int nameUsageCount = 0;
-    int synonymCount = 0;
-    boolean includeSynonyms = included(req.entityTypes(), T_SYNONYMS, true);
-    for (String id : gathered.orderedIds()) {
-      MappedImport bundle = bundleByClbId.get(id);
-      MappedUsage mu = bundle.usage();
-      if (mu.usage() == null) {
-        // Fix 3: malformed CLB record (no Name at all) -- skip this usage entirely (no insert, no
-        // usageIdMap/nameIdMap entry, no synonyms/child entities processed) rather than NPE'ing two
-        // lines below. Any usage elsewhere in this import that lists `id` as its parent falls back
-        // to a null parent_id (nullable column, see V3__name_core.sql) -- orphaned but not fatal.
-        issues.add(new ClbImportIssue(NAME_USAGE_ENTITY, id, "CLB usage has no name — skipped"));
-        continue;
+      if (present > 0) {
+        issues.add(new ClbImportIssue(NAME_USAGE_ENTITY, bundles.get(0).usage().clbUsageId(), present == 1
+            ? "1 name is already here from an earlier import and was left as it is"
+            : present + " names are already here from an earlier import and were left as they are"));
       }
-      NameUsage u = mu.usage();
+    }
+
+    // The CLB parent, or the nearest ancestor that can take the name: an accepted name can't be below an
+    // unassessed one, and a skipped name can't be a parent at all. Above the imported tree is the focal
+    // name.
+    private int parentFor(String clbId, NameUsage u, Map<String, String> parentOf) {
+      String clbParent = parentOf.get(clbId);
+      String reason = null;
+      for (String a = clbParent; a != null; a = parentOf.get(a)) {
+        Integer id = usageIds.get(a);
+        if (id != null && (status.get(id) == Status.ACCEPTED
+            || status.get(id) == Status.UNASSESSED && u.getStatus() == Status.UNASSESSED)) {
+          if (reason != null) {
+            issues.add(new ClbImportIssue(NAME_USAGE_ENTITY, clbId, u.getScientificName() + reason));
+          }
+          return id;
+        }
+        if (reason == null) {
+          reason = id == null ? " was placed higher up: its parent was skipped"
+              : " was placed higher up: it is accepted, but its parent is not";
+        }
+      }
+      if (reason != null) {
+        issues.add(new ClbImportIssue(NAME_USAGE_ENTITY, clbId, u.getScientificName() + reason));
+      }
+      return focalId;
+    }
+
+    private void known(MappedUsage source, int id, Status s) {
+      usageIds.put(source.clbUsageId(), id);
+      nameIds.put(source.clbNameId(), id);
+      status.put(id, s);
+    }
+
+    private void addName(MappedUsage source) {
+      NameUsage u = source.usage();
       u.setProjectId(projectId);
       u.setModifiedBy(userId);
-      int newId = idSeq.allocate(projectId, NAME_USAGE_ENTITY);
-      u.setId(newId);
-      String clbParentId = gathered.rootIds().contains(id) ? null : gathered.parentOf().get(id);
-      u.setParentId(clbParentId == null ? focalUsageId : usageIdMap.get(clbParentId));
-      u.setPublishedInReferenceId(refResolver.resolve(mu.clbPublishedInReferenceId()));
-      u.setReferenceId(refResolver.resolveList(mu.clbReferenceIds()));
-      u.setAlternativeId(NameUsageService.mergeScopedId(null, scope, id));
-      parser.parseInto(u, project.getNomCode());
+      u.setId(idSeq.allocate(projectId, NAME_USAGE_ENTITY));
+      u.setPublishedInReferenceId(reference(source.clbPublishedInReferenceId()));
+      u.setReferenceId(referenceList(source.clbReferenceIds()));
+      u.setAlternativeId(List.of(identifier(source.clbUsageId())));
+      parser.parseInto(u, nomCode);
       if (u.getRank() == null || u.getRank().isBlank()) {
         u.setRank("unranked");
       }
       usages.insert(u);
-      touched.add(newId);
-      if (u.getStatus().isTaxon() && hasTaxonInfo(u)) {
-        taxonInfo.upsert(projectId, newId, u.getExtinct(), u.getEnvironment(),
-            u.getTemporalRangeStart(), u.getTemporalRangeEnd());
-      }
-      usageIdMap.put(mu.clbUsageId(), newId);
-      nameIdMap.put(mu.clbNameId(), newId);
-      nameUsageCount++;
-
-      if (includeSynonyms) {
-        synonymCount += insertSynonyms(projectId, userId, project, scope, bundle, newId,
-            refResolver, usageIdMap, nameIdMap, touched, issues);
-      }
-      insertChildEntities(projectId, userId, bundle, newId, u.getStatus().isTaxon(),
-          usageIdMap, nameIdMap, refResolver, req.entityTypes(), true, childCounts, issues,
-          pendingNameRelations);
+      known(source, u.getId(), u.getStatus());
+      touched.add(u.getId());
+      log(NAME_USAGE_ENTITY, u.getId(), u);
     }
 
-    // Fix 1's final pass: usageIdMap is now complete for the whole gathered import, so a
-    // relatedUsageId that pointed at a usage inserted LATER in the loop above resolves correctly.
-    insertPendingNameRelations(projectId, userId, pendingNameRelations, usageIdMap, childCounts, issues);
-    revalidateTouched(projectId, touched);
-    return new ClbImportSummary(nameUsageCount, synonymCount, refIdMap.size(), childCounts, issues);
-  }
-
-  // Best-effort post-import validation, the SAME "log-and-swallow, never fail the import" contract
-  // ImportRunService.run applies to its own post-commit validationService.revalidateProject call
-  // after a ColDP import (see that class's identical comment): a validation bug or transient
-  // failure must never turn an otherwise-successful CLB import into a failed one, so any exception
-  // here is caught, logged, and dropped rather than propagated out of importFromClb. Deliberately
-  // per-usage (revalidateUsage), not revalidateProject, since only `touched` -- the focal usage
-  // plus whatever this one call actually inserted -- needs a fresh ValidationEvent, not the whole
-  // project. revalidateUsage is @Transactional and manages its own transaction; importFromClb
-  // itself is deliberately NOT @Transactional (see this class's header comment), so calling it here
-  // (on the injected proxy, not `self`) does not nest inside anything.
-  private void revalidateTouched(int projectId, Set<Integer> touched) {
-    for (int usageId : touched) {
-      try {
-        validationService.revalidateUsage(projectId, usageId);
-      } catch (Exception e) {
-        log.warn("post-import revalidation failed for usage {} (project {}): {}",
-            usageId, projectId, e.getMessage(), e);
+    private void addSynonyms(MappedImport b, int acceptedId) {
+      Map<String, Integer> linked = new HashMap<>();
+      if (existing.contains(acceptedId)) {
+        List<Integer> ids = synonymAccepted.findSynonymsOf(projectId, acceptedId);
+        for (NameUsage u : ids.isEmpty() ? List.<NameUsage>of() : usages.findByIds(projectId, ids)) {
+          if (u.getAlternativeId() != null) {
+            u.getAlternativeId().forEach(i -> linked.putIfAbsent(i, u.getId()));
+          }
+        }
       }
+      int ordinal = linked.size();
+      for (MappedUsage source : b.synonyms()) {
+        if (source.usage() == null) {
+          issues.add(new ClbImportIssue(NAME_USAGE_ENTITY, source.clbUsageId(), "CLB usage has no name — skipped"));
+          continue;
+        }
+        Integer here = linked.get(identifier(source.clbUsageId()));
+        if (here != null) {
+          known(source, here, source.usage().getStatus());
+          existing.add(here);
+          continue;
+        }
+        addName(source); // no parent: a synonym only has its link
+        int id = source.usage().getId();
+        synonymAccepted.link(projectId, id, acceptedId, ordinal++);
+        links.add(new SynAccLink(id, acceptedId));
+        synonyms++;
+      }
+    }
+
+    // The chosen kinds of records of a CLB taxon, whose name is `ownerId` here, and of its synonyms.
+    private void addRecords(MappedImport b, int ownerId) {
+      if (included(T_SYNONYMS)) {
+        addSynonyms(b, ownerId);
+      }
+      if (included(T_DISTRIBUTION)) {
+        add(T_DISTRIBUTION, T_DISTRIBUTION, ownerId, b.distributions().stream().map(d -> {
+          DistributionRequest r = d.request();
+          return new DistributionRequest(r.area(), r.areaId(), r.gazetteer(), r.establishmentMeans(),
+              r.threatStatus(), reference(d.clbReferenceId()), r.remarks(), null);
+        }).toList(), distributions::findByUsage, distributions::insert);
+      }
+      if (included(T_VERNACULAR)) {
+        add(T_VERNACULAR, T_VERNACULAR, ownerId, b.vernaculars().stream().map(v -> {
+          VernacularRequest r = v.request();
+          return new VernacularRequest(r.name(), r.language(), r.country(), r.sex(), r.preferred(),
+              reference(v.clbReferenceId()), r.remarks(), null);
+        }).toList(), vernaculars::findByUsage, vernaculars::insert);
+      }
+      if (included(T_MEDIA)) {
+        add(T_MEDIA, T_MEDIA, ownerId, b.media(), media::findByUsage, media::insert);
+      }
+      if (included(T_ESTIMATE)) {
+        add(T_ESTIMATE, T_ESTIMATE, ownerId, b.estimates().stream().map(e -> {
+          EstimateRequest r = e.request();
+          return new EstimateRequest(r.estimate(), r.type(), reference(e.clbReferenceId()), r.remarks(), null);
+        }).toList(), estimates::findByUsage, estimates::insert);
+      }
+      if (included(T_PROPERTY)) {
+        add(T_PROPERTY, T_PROPERTY, ownerId, b.properties().stream().map(p -> {
+          PropertyRequest r = p.request();
+          return new PropertyRequest(r.property(), r.value(), r.page(), reference(p.clbReferenceId()),
+              r.remarks(), null);
+        }).toList(), properties::findByUsage, properties::insert);
+      }
+      if (included(T_TYPE_MATERIAL)) {
+        b.typeMaterialByNameId().forEach((clbNameId, records) -> {
+          Integer owner = nameIds.get(clbNameId);
+          if (owner == null) {
+            issues.add(new ClbImportIssue(TYPE_MATERIAL_ENTITY, clbNameId, "owning name not found"));
+            return;
+          }
+          add(T_TYPE_MATERIAL, TYPE_MATERIAL_ENTITY, owner, records.stream().map(tm -> {
+            TypeMaterialRequest r = tm.request();
+            return new TypeMaterialRequest(r.citation(), r.status(), r.institutionCode(), r.catalogNumber(),
+                r.occurrenceId(), r.locality(), r.country(), r.collector(), r.date(), r.sex(),
+                reference(tm.clbReferenceId()), r.link(), r.remarks(), r.latitude(), r.longitude(), null);
+          }).toList(), typeMaterials::findByUsage, typeMaterials::insert);
+        });
+      }
+      if (included(T_NAME_RELATION)) {
+        for (MappedNameRelation rel : b.nameRelations()) {
+          Integer owner = usageIds.get(rel.clbUsageId());
+          if (owner == null) {
+            issues.add(new ClbImportIssue(NAME_RELATION_ENTITY, rel.clbUsageId(), "owning usage not found"));
+          } else {
+            relations.add(new PendingRelation(owner, rel));
+          }
+        }
+      }
+    }
+
+    private boolean included(String type) {
+      return types.isEmpty() ? allByDefault : types.contains(type);
+    }
+
+    // Adds records to a name, except those it already had before the import.
+    private <Q> void add(String type, String entity, int ownerId, List<Q> records,
+        BiFunction<Integer, Integer, List<?>> findByUsage, RecordInsert<Q> insert) {
+      if (records.isEmpty()) {
+        return;
+      }
+      List<Map<String, Object>> present = existing.contains(ownerId)
+          ? findByUsage.apply(projectId, ownerId).stream().map(this::content).toList() : List.of();
+      for (Q record : records) {
+        Map<String, Object> content = content(record);
+        if (present.stream().anyMatch(p -> p.entrySet().containsAll(content.entrySet()))) {
+          continue;
+        }
+        int id = idSeq.allocate(projectId, entity);
+        insert.insert(projectId, id, ownerId, record, userId);
+        content.put("id", id);
+        content.put("usageId", ownerId);
+        log(entity, id, content);
+        childCounts.merge(type, 1, Integer::sum);
+      }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> content(Object record) {
+      Map<String, Object> content = json.convertValue(record, Map.class);
+      content.remove("version");
+      return content;
+    }
+
+    // Our id of a CLB reference. It is only added to the project once something cites it.
+    private Integer reference(String clbRefId) {
+      if (clbRefId == null) {
+        return null;
+      }
+      Integer id = refIds.get(clbRefId);
+      Reference r = sourceRefs.get(clbRefId);
+      if (id != null || r == null) {
+        return id;
+      }
+      r.setProjectId(projectId);
+      r.setModifiedBy(userId);
+      r.setAlternativeId(List.of(identifier(clbRefId)));
+      r.setId(idSeq.allocate(projectId, REFERENCE_ENTITY));
+      references.insert(r);
+      refIds.put(clbRefId, r.getId());
+      log(REFERENCE_ENTITY, r.getId(), r);
+      newRefs++;
+      return r.getId();
+    }
+
+    private List<Integer> referenceList(List<String> clbRefIds) {
+      List<Integer> ids = clbRefIds == null ? List.of()
+          : clbRefIds.stream().map(this::reference).filter(Objects::nonNull).distinct().toList();
+      return ids.isEmpty() ? null : ids;
+    }
+
+    private String identifier(String clbId) {
+      return scope + ":" + clbId;
+    }
+
+    private void log(String entity, int id, Object after) {
+      added.computeIfAbsent(entity, e -> new ArrayList<>()).add(new AuditService.Entry(id, null, after));
+    }
+
+    // Adds the name relations, which can point to any name of the import, then writes the history.
+    ClbImportSummary finish() {
+      for (PendingRelation p : relations) {
+        MappedNameRelation rel = p.relation();
+        Integer related = usageIds.get(rel.clbRelatedUsageId());
+        if (related == null) {
+          issues.add(new ClbImportIssue(NAME_RELATION_ENTITY, rel.clbUsageId(), "related usage not found"));
+          continue;
+        }
+        NameRelationRequest r = rel.request();
+        add(T_NAME_RELATION, NAME_RELATION_ENTITY, p.ownerId(), List.of(new NameRelationRequest(related, r.type(),
+            reference(rel.clbReferenceId()), r.page(), r.remarks(), null)), nameRelations::findByUsage,
+            nameRelations::insert);
+      }
+      added.forEach((entity, entries) -> audit.recordAll(projectId, userId, entity, Operation.CREATE, entries));
+      usageLinks.log(userId, projectId, Operation.CREATE, links);
+      events.publishEvent(new BulkValidationEvent(projectId, List.copyOf(touched)));
+      return new ClbImportSummary(names, synonyms, newRefs, childCounts, issues);
     }
   }
 
-  // --- gather (modes A/B) -----------------------------------------------------------------------
+  private record PendingRelation(int ownerId, MappedNameRelation relation) {}
 
-  // orderedIds: every gathered CLB usage id, PARENT BEFORE CHILD (see the BFS below). parentOf:
-  // clbId -> its CLB parent's id, for every gathered id EXCEPT a root of the gathered set (rootIds)
-  // -- a root's new parent_id is the FOCAL usage, not another gathered usage.
-  private record Gathered(List<String> orderedIds, Map<String, String> parentOf, Set<String> rootIds) {}
+  @FunctionalInterface
+  private interface RecordInsert<Q> {
+    void insert(int projectId, int id, int usageId, Q request, int modifiedBy);
+  }
 
-  // BFS over ClbImportClient.childrenIds: a queue-based walk guarantees a node is only ever
-  // enqueued (and thus later dequeued+added to orderedIds) AFTER its own parent has already been
-  // dequeued+added, so orderedIds is always parent-before-child -- exactly what the insert loop
-  // above needs to resolve u.setParentId(usageIdMap.get(clbParentId)) without a two-phase insert.
-  // The size cap is enforced incrementally, right as each id is added, so a subtree that blows
-  // the cap fails fast without walking (or fetching UsageInfo for) the rest of it.
-  //
-  // `visited` guards against a malformed CLB response where the same CLB id is reachable more than
-  // once (e.g. a diamond -- two different parents both listing the same child -- or an outright
-  // cycle): CLB data is untrusted upstream, and without this a repeated id would be enqueued (and
-  // later inserted) again each time it's reached, relying purely on the size cap above to eventually
-  // catch a cycle rather than being robust to one directly. First-seen wins: a later, redundant
-  // sighting of an already-visited id is simply dropped (not re-added to parentOf, not re-enqueued).
+  // The CLB ids to import, every parent before its children, and each one's parent. The topmost have none:
+  // they go below the focal name.
+  private record Gathered(List<String> orderedIds, Map<String, String> parentOf) {}
+
+  // Walks down from the source, level by level, and stops as soon as there are too many. `visited` keeps
+  // a name that CLB lists twice, or a cycle, from being imported twice.
   private Gathered gather(String datasetKey, String sourceId, ImportMode mode) {
     List<String> ordered = new ArrayList<>();
     Map<String, String> parentOf = new HashMap<>();
-    Set<String> roots = new LinkedHashSet<>();
     Set<String> visited = new HashSet<>();
     Deque<String> queue = new ArrayDeque<>();
 
     if (mode == ImportMode.TAXON_SUBTREE) {
       queue.add(sourceId);
-      roots.add(sourceId);
       visited.add(sourceId);
     } else {
-      // Fix 4: mirror TAXON_SUBTREE's own visited.add(sourceId) even though sourceId itself is
-      // never enqueued here (CHILDREN_ONLY never inserts the source usage, see ImportMode's own
-      // javadoc) -- without this, a malformed/cyclic CLB response where some descendant lists the
-      // source as its own child would re-import the source, violating "source skipped".
+      // the source itself is skipped, also if it turns up again below
       visited.add(sourceId);
       for (String cid : client.childrenIds(datasetKey, sourceId)) {
         if (visited.add(cid)) {
           queue.add(cid);
-          roots.add(cid);
         }
       }
     }
@@ -484,302 +683,7 @@ public class ClbImportService {
         }
       }
     }
-    return new Gathered(ordered, parentOf, roots);
-  }
-
-  // --- references (Fix 2: on-demand, memoized) ----------------------------------------------------
-
-  // Resolves (and, on first use, inserts) a single CLB reference by clbRefId -- replaces the old
-  // eager insertReferences pass, which pre-inserted EVERY reference in the source bundle(s) whether
-  // or not anything selected by the caller's entityTypes actually cited it (in mode C especially,
-  // with most entity types unchecked, that meant orphan `reference` rows nothing in the project
-  // points at, plus an inflated ClbImportSummary.references() count). Now a reference is inserted
-  // only the FIRST time something that actually cites it (a name-usage's referenceId/
-  // publishedInReferenceId, a synonym's, or a child entity's -- see every resolve()/resolveList()
-  // call site below) resolves it; every later lookup of the same clbRefId in the same import just
-  // returns the cached id from refIdMap. `refsById` is the CLB-id -> mapped-Reference LOOKUP this
-  // draws from -- importFromClb builds one per branch: mode C's own single bundle, or modes A/B's
-  // merge across every gathered bundle (first-seen wins on a shared id, same as the old eager pass
-  // used to do -- see ClbImportRequest's own "duplicates against existing target refs are allowed,
-  // no matching" contract, which this still honours, just deferred instead of upfront). A non-static
-  // inner class (not a standalone helper) purely so it can reach this service's own idSeq/references
-  // mapper fields directly, without threading them through as extra parameters on top of the
-  // per-call projectId/userId/scope/refsById/refIdMap state every call site would otherwise repeat.
-  private final class RefResolver {
-    private final int projectId;
-    private final int userId;
-    private final String scope;
-    private final Map<String, Reference> refsById;
-    private final Map<String, Integer> refIdMap;
-
-    RefResolver(int projectId, int userId, String scope, Map<String, Reference> refsById,
-        Map<String, Integer> refIdMap) {
-      this.projectId = projectId;
-      this.userId = userId;
-      this.scope = scope;
-      this.refsById = refsById;
-      this.refIdMap = refIdMap;
-    }
-
-    Integer resolve(String clbRefId) {
-      if (clbRefId == null) {
-        return null;
-      }
-      Integer existing = refIdMap.get(clbRefId);
-      if (existing != null) {
-        return existing;
-      }
-      Reference r = refsById.get(clbRefId);
-      if (r == null) {
-        // cited but its definition was never present in any gathered bundle -- silently unresolved,
-        // exactly like the old eager pass's refIdMap.get(...) miss would have left it.
-        return null;
-      }
-      r.setProjectId(projectId);
-      r.setModifiedBy(userId);
-      r.setAlternativeId(NameUsageService.mergeScopedId(null, scope, clbRefId));
-      r.setId(idSeq.allocate(projectId, REFERENCE_ENTITY));
-      references.insert(r);
-      refIdMap.put(clbRefId, r.getId());
-      return r.getId();
-    }
-
-    List<Integer> resolveList(List<String> clbRefIds) {
-      if (clbRefIds == null || clbRefIds.isEmpty()) {
-        return null;
-      }
-      List<Integer> out = new ArrayList<>();
-      for (String id : clbRefIds) {
-        Integer rid = resolve(id);
-        if (rid != null) {
-          out.add(rid);
-        }
-      }
-      return out.isEmpty() ? null : out;
-    }
-  }
-
-  // --- synonyms -------------------------------------------------------------------------------
-
-  // Inserts every synonym in `bundle` (parseInto'd + referenceId-remapped + provenance-stamped,
-  // exactly like the accepted usage itself), linking each to `acceptedNewId` (ordinal 0, 1, 2, ...
-  // in the bundle's own order -- CLB's flattened synonymy carries no pro-parte ambiguity for this
-  // mapper to preserve, see ClbUsageMapper.toSynonyms' javadoc, so a plain increasing ordinal is
-  // sufficient). Populates usageIdMap/nameIdMap for each synonym too, so a TypeMaterial/
-  // NameRelation entry owned by a SYNONYM's name (not just the accepted taxon's) still resolves in
-  // insertChildEntities below. Returns the number of synonyms actually inserted (Fix 3: a synonym
-  // whose own Name is null -- see ClbUsageMapper.toMappedUsage's null-name branch -- is skipped with
-  // an issue and does not count).
-  private int insertSynonyms(int projectId, int userId, Project project, String scope, MappedImport bundle,
-      int acceptedNewId, RefResolver refResolver, Map<String, Integer> usageIdMap,
-      Map<String, Integer> nameIdMap, Set<Integer> touched, List<ClbImportIssue> issues) {
-    int ordinal = 0;
-    int inserted = 0;
-    for (MappedUsage syn : bundle.synonyms()) {
-      if (syn.usage() == null) {
-        issues.add(new ClbImportIssue(NAME_USAGE_ENTITY, syn.clbUsageId(), "CLB usage has no name — skipped"));
-        continue;
-      }
-      NameUsage u = syn.usage();
-      u.setProjectId(projectId);
-      u.setModifiedBy(userId);
-      int newId = idSeq.allocate(projectId, NAME_USAGE_ENTITY);
-      u.setId(newId);
-      // parentId stays null: synonyms link via synonym_accepted, never the classification
-      // parent_id (see NameUsage's own class doc / ImportRunService's identical Pass-2 split).
-      u.setPublishedInReferenceId(refResolver.resolve(syn.clbPublishedInReferenceId()));
-      u.setReferenceId(refResolver.resolveList(syn.clbReferenceIds()));
-      u.setAlternativeId(NameUsageService.mergeScopedId(null, scope, syn.clbUsageId()));
-      parser.parseInto(u, project.getNomCode());
-      if (u.getRank() == null || u.getRank().isBlank()) {
-        u.setRank("unranked");
-      }
-      usages.insert(u);
-      touched.add(newId);
-      usageIdMap.put(syn.clbUsageId(), newId);
-      nameIdMap.put(syn.clbNameId(), newId);
-      synonymAccepted.link(projectId, newId, acceptedNewId, ordinal++);
-      inserted++;
-    }
-    return inserted;
-  }
-
-  // --- child entities ---------------------------------------------------------------------------
-
-  // Inserts the selected (per `entityTypes`/`defaultAll`, see included()) child-entity kinds from
-  // one gathered usage's whole bundle (covering both the accepted taxon AND its synonyms, since
-  // UsageInfo -- and therefore MappedImport -- bundles them together). The 5 taxon-scoped kinds
-  // (vernacular/distribution/media/estimate/property) always belong to `taxonOwnerId` itself (the
-  // taxon this bundle is FOR -- see ClbUsageMapper's own "taxa only" javadoc) and require
-  // `ownerIsTaxon` (mirrors AbstractChildEntityService.requireTaxonUsage /
-  // ImportRunService.loadChildEntities' identical guard: a taxon is ACCEPTED or UNASSESSED, and a
-  // CLB PROVISIONALLY_ACCEPTED collapses to our UNASSESSED (see ClbUsageMapper.toStatus), which is
-  // still a taxon). TypeMaterial/NameRelation key off whichever name/usage in the bundle owns them
-  // (nameIdMap/usageIdMap, populated for the taxon AND every synonym by the caller before this runs)
-  // and apply to ANY usage status, so they never consult `ownerIsTaxon`.
-  private void insertChildEntities(int projectId, int userId, MappedImport bundle, int taxonOwnerId,
-      boolean ownerIsTaxon, Map<String, Integer> usageIdMap, Map<String, Integer> nameIdMap,
-      RefResolver refResolver, Set<String> entityTypes, boolean defaultAll,
-      Map<String, Integer> childCounts, List<ClbImportIssue> issues,
-      List<PendingNameRelation> pendingNameRelations) {
-
-    if (included(entityTypes, T_DISTRIBUTION, defaultAll)) {
-      if (ownerIsTaxon) {
-        for (MappedDistribution d : bundle.distributions()) {
-          DistributionRequest src = d.request();
-          DistributionRequest r = new DistributionRequest(src.area(), src.areaId(), src.gazetteer(),
-              src.establishmentMeans(), src.threatStatus(), refResolver.resolve(d.clbReferenceId()),
-              src.remarks(), null);
-          int id = idSeq.allocate(projectId, DISTRIBUTION_ENTITY);
-          distributions.insert(projectId, id, taxonOwnerId, r, userId);
-          childCounts.merge(T_DISTRIBUTION, 1, Integer::sum);
-        }
-      } else if (!bundle.distributions().isEmpty()) {
-        issues.add(new ClbImportIssue(DISTRIBUTION_ENTITY, String.valueOf(taxonOwnerId),
-            "usage is not accepted — distribution skipped"));
-      }
-    }
-
-    if (included(entityTypes, T_VERNACULAR, defaultAll)) {
-      if (ownerIsTaxon) {
-        for (MappedVernacular vn : bundle.vernaculars()) {
-          VernacularRequest src = vn.request();
-          VernacularRequest r = new VernacularRequest(src.name(), src.language(), src.country(), src.sex(),
-              src.preferred(), refResolver.resolve(vn.clbReferenceId()), src.remarks(), null);
-          int id = idSeq.allocate(projectId, VERNACULAR_ENTITY);
-          vernaculars.insert(projectId, id, taxonOwnerId, r, userId);
-          childCounts.merge(T_VERNACULAR, 1, Integer::sum);
-        }
-      } else if (!bundle.vernaculars().isEmpty()) {
-        issues.add(new ClbImportIssue(VERNACULAR_ENTITY, String.valueOf(taxonOwnerId),
-            "usage is not accepted — vernacular skipped"));
-      }
-    }
-
-    if (included(entityTypes, T_MEDIA, defaultAll)) {
-      if (ownerIsTaxon) {
-        for (MediaRequest r : bundle.media()) {
-          int id = idSeq.allocate(projectId, MEDIA_ENTITY);
-          media.insert(projectId, id, taxonOwnerId, r, userId);
-          childCounts.merge(T_MEDIA, 1, Integer::sum);
-        }
-      } else if (!bundle.media().isEmpty()) {
-        issues.add(new ClbImportIssue(MEDIA_ENTITY, String.valueOf(taxonOwnerId),
-            "usage is not accepted — media skipped"));
-      }
-    }
-
-    if (included(entityTypes, T_ESTIMATE, defaultAll)) {
-      if (ownerIsTaxon) {
-        for (MappedEstimate est : bundle.estimates()) {
-          EstimateRequest src = est.request();
-          EstimateRequest r = new EstimateRequest(src.estimate(), src.type(),
-              refResolver.resolve(est.clbReferenceId()), src.remarks(), null);
-          int id = idSeq.allocate(projectId, ESTIMATE_ENTITY);
-          estimates.insert(projectId, id, taxonOwnerId, r, userId);
-          childCounts.merge(T_ESTIMATE, 1, Integer::sum);
-        }
-      } else if (!bundle.estimates().isEmpty()) {
-        issues.add(new ClbImportIssue(ESTIMATE_ENTITY, String.valueOf(taxonOwnerId),
-            "usage is not accepted — estimate skipped"));
-      }
-    }
-
-    if (included(entityTypes, T_PROPERTY, defaultAll)) {
-      if (ownerIsTaxon) {
-        for (MappedProperty prop : bundle.properties()) {
-          PropertyRequest src = prop.request();
-          PropertyRequest r = new PropertyRequest(src.property(), src.value(), src.page(),
-              refResolver.resolve(prop.clbReferenceId()), src.remarks(), null);
-          int id = idSeq.allocate(projectId, PROPERTY_ENTITY);
-          properties.insert(projectId, id, taxonOwnerId, r, userId);
-          childCounts.merge(T_PROPERTY, 1, Integer::sum);
-        }
-      } else if (!bundle.properties().isEmpty()) {
-        issues.add(new ClbImportIssue(PROPERTY_ENTITY, String.valueOf(taxonOwnerId),
-            "usage is not accepted — property skipped"));
-      }
-    }
-
-    if (included(entityTypes, T_TYPE_MATERIAL, defaultAll)) {
-      for (var e : bundle.typeMaterialByNameId().entrySet()) {
-        Integer ownerId = nameIdMap.get(e.getKey());
-        if (ownerId == null) {
-          issues.add(new ClbImportIssue(TYPE_MATERIAL_ENTITY, e.getKey(), "owning name not found"));
-          continue;
-        }
-        for (MappedTypeMaterial tm : e.getValue()) {
-          TypeMaterialRequest src = tm.request();
-          TypeMaterialRequest r = new TypeMaterialRequest(src.citation(), src.status(), src.institutionCode(),
-              src.catalogNumber(), src.occurrenceId(), src.locality(), src.country(), src.collector(),
-              src.date(), src.sex(), refResolver.resolve(tm.clbReferenceId()), src.link(), src.remarks(),
-              src.latitude(), src.longitude(), null);
-          int id = idSeq.allocate(projectId, TYPE_MATERIAL_ENTITY);
-          typeMaterials.insert(projectId, id, ownerId, r, userId);
-          childCounts.merge(T_TYPE_MATERIAL, 1, Integer::sum);
-        }
-      }
-    }
-
-    // Fix 1: name relations are collected here, NOT inserted -- ownerId resolves inline (always
-    // safe: the owner is this bundle's own accepted usage or one of its own synonyms, both already
-    // in usageIdMap by the time this method runs -- see insertSynonyms' call ordering ahead of this
-    // one in both importFromClb branches). relatedUsageId, though, may point at ANOTHER usage
-    // elsewhere in this SAME gathered import that simply hasn't been inserted yet (a forward
-    // reference, e.g. an early usage's basionym relation pointing at a later sibling) -- resolving
-    // it here, before usageIdMap is complete for the whole import, is exactly the bug this defers
-    // around. See importFromClb's insertPendingNameRelations call for the final pass that resolves
-    // it once usageIdMap is complete.
-    if (included(entityTypes, T_NAME_RELATION, defaultAll)) {
-      for (MappedNameRelation rel : bundle.nameRelations()) {
-        Integer ownerId = usageIdMap.get(rel.clbUsageId());
-        if (ownerId == null) {
-          issues.add(new ClbImportIssue(NAME_RELATION_ENTITY, rel.clbUsageId(), "owning usage not found"));
-          continue;
-        }
-        NameRelationRequest src = rel.request();
-        pendingNameRelations.add(new PendingNameRelation(ownerId, rel.clbRelatedUsageId(), src.type(),
-            refResolver.resolve(rel.clbReferenceId()), src.page(), src.remarks(), rel.clbUsageId()));
-      }
-    }
-  }
-
-  // --- name relations: Fix 1's deferred final pass ------------------------------------------------
-
-  // What insertChildEntities collects instead of inserting directly, above: ownerId is already a
-  // real new usage id by construction (see that method's own comment), clbRelatedUsageId is the one
-  // field that needed the WHOLE import's usageIdMap to be complete before it could be looked up.
-  // sourceIdForIssues is the owning CLB usage id, reused as the issue's own sourceId if
-  // clbRelatedUsageId still doesn't resolve below (mirrors the old inline check's identical wording,
-  // just split across the two now-separate "owner not found" / "related not found" cases).
-  private record PendingNameRelation(
-      int ownerId, String clbRelatedUsageId, String type, Integer referenceId, String page, String remarks,
-      String sourceIdForIssues) {}
-
-  private void insertPendingNameRelations(int projectId, int userId, List<PendingNameRelation> pending,
-      Map<String, Integer> usageIdMap, Map<String, Integer> childCounts, List<ClbImportIssue> issues) {
-    for (PendingNameRelation p : pending) {
-      Integer relatedId = usageIdMap.get(p.clbRelatedUsageId());
-      if (relatedId == null) {
-        // Genuinely not part of this import (or itself skipped, e.g. Fix 3's null-name guard) --
-        // not a forward-reference timing issue, since usageIdMap is complete at this point.
-        issues.add(new ClbImportIssue(NAME_RELATION_ENTITY, p.sourceIdForIssues(), "related usage not found"));
-        continue;
-      }
-      NameRelationRequest r = new NameRelationRequest(relatedId, p.type(), p.referenceId(), p.page(),
-          p.remarks(), null);
-      int id = idSeq.allocate(projectId, NAME_RELATION_ENTITY);
-      nameRelations.insert(projectId, id, p.ownerId(), r, userId);
-      childCounts.merge(T_NAME_RELATION, 1, Integer::sum);
-    }
-  }
-
-  // --- small helpers ---------------------------------------------------------------------------
-
-  // null/empty entityTypes -> `defaultAll` (true for modes A/B, false for mode C -- see
-  // ClbImportRequest's javadoc); otherwise an exact membership check against the caller's choice.
-  private static boolean included(Set<String> entityTypes, String type, boolean defaultAll) {
-    return (entityTypes == null || entityTypes.isEmpty()) ? defaultAll : entityTypes.contains(type);
+    return new Gathered(ordered, parentOf);
   }
 
   private static boolean hasTaxonInfo(NameUsage u) {
@@ -787,12 +691,9 @@ public class ClbImportService {
         || u.getTemporalRangeStart() != null || u.getTemporalRangeEnd() != null;
   }
 
-  // "col" when the request's datasetKey is the configured COL dataset (coldp.col.match-dataset,
-  // normally 3LXR -- the SAME default ClbMatchClient/ColMatchService use for "the" COL checklist),
-  // else the raw datasetKey itself -- e.g. importing straight from a non-COL source dataset stamps
-  // that dataset's own key as the provenance scope instead.
+  // The identifier scope of a dataset's records: its key or, for the Catalogue of Life, "col".
   private String scopeFor(String datasetKey) {
-    return colDataset.equalsIgnoreCase(datasetKey) ? "col" : datasetKey;
+    return colDataset.equalsIgnoreCase(datasetKey) ? "col" : datasetKey.toLowerCase(Locale.ROOT);
   }
 
   private Project requireEditorProject(int userId, int projectId) {

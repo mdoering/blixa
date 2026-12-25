@@ -157,9 +157,8 @@ public final class ClbUsageMapper {
     u.setPublishedInYear(n.getPublishedInYear());
     u.setPublishedInPage(n.getPublishedInPage());
     u.setPublishedInPageLink(n.getPublishedInPageLink());
-    // extinct/environment/temporalRange* live in taxon_info and only ever apply to an ACCEPTED usage
-    // (see ImportRunService.insertPrimaryUsage) -- a synonym's Taxon-only fields don't exist to map.
-    if (status == Status.ACCEPTED && usage instanceof Taxon t) {
+    // only a taxon has these, accepted or unassessed
+    if (status.isTaxon() && usage instanceof Taxon t) {
       u.setExtinct(t.isExtinct());
       u.setEnvironment(t.getEnvironments() == null || t.getEnvironments().isEmpty()
           ? null : new ArrayList<>(t.getEnvironments()));

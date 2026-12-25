@@ -72,6 +72,7 @@ class ClbImportServiceIT extends AbstractPostgresIT {
   @Autowired IdSeqMapper idSeq;
   @Autowired IssueMapper issueMapper;
   @Autowired ClbImportService service;
+  @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
   @Autowired org.catalogueoflife.editor.child.TypeMaterialMapper typeMaterials;
 
   @MockitoBean ClbImportClient clb;
@@ -104,6 +105,143 @@ class ClbImportServiceIT extends AbstractPostgresIT {
     return usages.findAllByProject(projectId).stream()
         .filter(u -> u.getScientificName().equals(scientificName))
         .findFirst().orElseThrow(() -> new AssertionError("not found: " + scientificName));
+  }
+
+  private void awaitIssue(int projectId, int usageId, String rule) {
+    long end = System.currentTimeMillis() + 10_000;
+    while (issueMapper.findByEntity(projectId, "name_usage", usageId).stream()
+        .noneMatch(i -> rule.equals(i.getRule()))) {
+      assertThat(System.currentTimeMillis()).as("no " + rule + " issue for " + usageId).isLessThan(end);
+      try {
+        Thread.sleep(50);
+      } catch (InterruptedException e) {
+        throw new IllegalStateException(e);
+      }
+    }
+  }
+
+  // GEN > SP1 in COL, below a new focal name of a new project.
+  private int[] genusWithSpecies(String tag, TaxonomicStatus genus, TaxonomicStatus species) {
+    int userId = createUser(tag);
+    int pid = createProject(userId, tag);
+    when(clb.childrenIds("3LXR", "GEN")).thenReturn(List.of("SP1"));
+    when(clb.childrenIds("3LXR", "SP1")).thenReturn(List.of());
+    // built anew each time, as the import works on the objects it gets
+    when(clb.usageInfo("3LXR", "GEN")).thenAnswer(x -> {
+      UsageInfo info = genusInfo("GEN", "Aus");
+      ((Taxon) info.getUsage()).setStatus(genus);
+      ((Taxon) info.getUsage()).setExtinct(true);
+      return info;
+    });
+    when(clb.usageInfo("3LXR", "SP1")).thenAnswer(x -> speciesInfo("SP1", "Aus bus", species));
+    return new int[] {userId, pid, createFocalUsage(pid, userId)};
+  }
+
+  private static final ClbImportRequest SUBTREE =
+      new ClbImportRequest("3LXR", "GEN", ImportMode.TAXON_SUBTREE, null);
+
+  private int count(String table, int projectId) {
+    return jdbc.queryForObject("SELECT count(*) FROM " + table + " WHERE project_id = ?", Integer.class, projectId);
+  }
+
+  @Test
+  void aFailedImportLeavesNothingBehind() {
+    int[] p = genusWithSpecies("clb-atomic", TaxonomicStatus.ACCEPTED, TaxonomicStatus.ACCEPTED);
+    jdbc.execute("ALTER TABLE distribution ADD CONSTRAINT clb_boom CHECK (project_id <> " + p[1] + ")");
+    try {
+      assertThatThrownBy(() -> service.importFromClb(p[0], p[1], p[2], SUBTREE))
+          .hasMessageContaining("clb_boom");
+    } finally {
+      jdbc.execute("ALTER TABLE distribution DROP CONSTRAINT clb_boom");
+    }
+    assertThat(count("name_usage", p[1])).isEqualTo(1);
+    assertThat(count("reference", p[1])).isZero();
+
+    assertThat(service.importFromClb(p[0], p[1], p[2], SUBTREE).nameUsages()).isEqualTo(2);
+  }
+
+  @Test
+  void repeatingAnImportAddsNothingTwice() {
+    int[] p = genusWithSpecies("clb-repeat", TaxonomicStatus.ACCEPTED, TaxonomicStatus.ACCEPTED);
+    service.importFromClb(p[0], p[1], p[2], SUBTREE);
+    int genus = findByName(p[1], "Aus").getId();
+    // meanwhile CLB has a second species
+    when(clb.childrenIds("3LXR", "GEN")).thenReturn(List.of("SP1", "SP2"));
+    when(clb.childrenIds("3LXR", "SP2")).thenReturn(List.of());
+    when(clb.usageInfo("3LXR", "SP2")).thenAnswer(x -> speciesInfo("SP2", "Aus cus", TaxonomicStatus.ACCEPTED));
+
+    ClbImportSummary again = service.importFromClb(p[0], p[1], p[2], SUBTREE);
+
+    assertThat(again.nameUsages()).isEqualTo(1);
+    assertThat(again.synonyms()).isEqualTo(1);
+    assertThat(again.issues()).extracting(ClbImportSummary.ClbImportIssue::message)
+        .containsExactly("2 names are already here from an earlier import and were left as they are");
+    assertThat(findByName(p[1], "Aus cus").getParentId()).isEqualTo(genus);
+    assertThat(count("name_usage", p[1])).isEqualTo(6); // focal, genus, two species with a synonym each
+    assertThat(count("distribution", p[1])).isEqualTo(2);
+    assertThat(count("reference", p[1])).isEqualTo(2);
+  }
+
+  @Test
+  void repeatingAnUpdateOfTheFocalNameAddsNothingTwice() {
+    int[] p = genusWithSpecies("clb-repeat-focal", TaxonomicStatus.ACCEPTED, TaxonomicStatus.ACCEPTED);
+    ClbImportRequest update = new ClbImportRequest("3LXR", "SP1", ImportMode.UPDATE_FOCAL,
+        Set.of("synonyms", "distribution"));
+    ClbImportSummary first = service.importFromClb(p[0], p[1], p[2], update);
+    assertThat(List.of(first.synonyms(), first.children().get("distribution"), first.references()))
+        .containsExactly(1, 1, 1);
+
+    ClbImportSummary again = service.importFromClb(p[0], p[1], p[2], update);
+
+    assertThat(List.of(again.synonyms(), again.children().get("distribution"), again.references()))
+        .containsExactly(0, 0, 0);
+    assertThat(synonymAccepted.findSynonymsOf(p[1], p[2])).hasSize(1);
+    assertThat(distributions.findByUsage(p[1], p[2])).hasSize(1);
+    assertThat(count("reference", p[1])).isEqualTo(1);
+  }
+
+  @Test
+  void aSynonymIsNotImportedAsATaxon() {
+    int[] p = genusWithSpecies("clb-synonym", TaxonomicStatus.ACCEPTED, TaxonomicStatus.ACCEPTED);
+    when(clb.childrenIds("3LXR", "SYN")).thenReturn(List.of());
+    when(clb.usageInfo("3LXR", "SYN")).thenAnswer(x -> {
+      Synonym syn = new Synonym(name("SYN-N", "Aus dus", null, Rank.SPECIES));
+      syn.setId("SYN");
+      syn.setStatus(TaxonomicStatus.SYNONYM);
+      return new UsageInfo(syn);
+    });
+    assertThatThrownBy(() -> service.importFromClb(p[0], p[1], p[2],
+        new ClbImportRequest("3LXR", "SYN", ImportMode.TAXON_SUBTREE, null)))
+        .hasMessageContaining("Aus dus is a synonym in ChecklistBank");
+    assertThat(count("name_usage", p[1])).isEqualTo(1);
+  }
+
+  // An accepted name can't sit below an unassessed one here, so it goes to the next accepted one.
+  @Test
+  void anAcceptedNameBelowAProvisionalOneIsPlacedHigherUp() {
+    int[] p = genusWithSpecies("clb-provisional", TaxonomicStatus.PROVISIONALLY_ACCEPTED, TaxonomicStatus.ACCEPTED);
+
+    ClbImportSummary summary = service.importFromClb(p[0], p[1], p[2], SUBTREE);
+
+    NameUsage genus = findByName(p[1], "Aus");
+    assertThat(genus.getStatus()).isEqualTo(Status.UNASSESSED);
+    assertThat(genus.getExtinct()).isTrue(); // an unassessed taxon keeps its taxon data
+    assertThat(findByName(p[1], "Aus bus").getParentId()).isEqualTo(p[2]);
+    assertThat(summary.issues()).extracting(ClbImportSummary.ClbImportIssue::message)
+        .containsExactly("Aus bus was placed higher up: it is accepted, but its parent is not");
+  }
+
+  @Test
+  void anImportIsInTheHistory() {
+    int[] p = genusWithSpecies("clb-history", TaxonomicStatus.ACCEPTED, TaxonomicStatus.ACCEPTED);
+    service.importFromClb(p[0], p[1], p[2], SUBTREE);
+    int species = findByName(p[1], "Aus bus").getId();
+
+    assertThat(jdbc.queryForList("SELECT entity_type || ' ' || count(*) FROM change WHERE project_id = ? "
+        + "AND operation = 'CREATE' AND entity_type <> 'project' GROUP BY entity_type", String.class, p[1]))
+        .containsExactlyInAnyOrder("name_usage 3", "reference 1", "distribution 1", "synonym_link 1");
+    assertThat(jdbc.queryForObject("SELECT diff->'after'->>'usageId' FROM change WHERE project_id = ? "
+        + "AND entity_type = 'distribution'", Integer.class, p[1])).isEqualTo(species);
   }
 
   private static Name name(String id, String sciName, String authorship, Rank rank) {
@@ -191,18 +329,10 @@ class ClbImportServiceIT extends AbstractPostgresIT {
     assertThat(sp1Dist.get(0).area()).isEqualTo("Germany");
     assertThat(sp1Dist.get(0).referenceId()).isNotNull();
 
-    // Post-import validation ran (Fix 1): ClbImportService writes through the raw mappers, which
-    // carry no per-row ValidationEvent, so without a best-effort revalidateTouched pass at the end
-    // of importFromClb these usages would never show up in the Issues panel until an unrelated
-    // edit happened to trigger a revalidate. None of the fixtures set a publishedInReferenceId, so
-    // MissingPublishedInRule ("missing_published_in") fires for every one of them once revalidated
-    // -- for a newly-inserted usage (sp1)...
-    assertThat(issueMapper.findByEntity(pid, "name_usage", sp1.getId()))
-        .anyMatch(i -> "missing_published_in".equals(i.getRule()));
-    // ...and for the PRE-EXISTING focal usage too, proving the focal id (not just the newly
-    // inserted ones) is part of the revalidated `touched` set.
-    assertThat(issueMapper.findByEntity(pid, "name_usage", focalId))
-        .anyMatch(i -> "missing_published_in".equals(i.getRule()));
+    // Everything the import touched is validated in the background, the focal name included. None of
+    // the names has a published-in reference.
+    awaitIssue(pid, sp1.getId(), "missing_published_in");
+    awaitIssue(pid, focalId, "missing_published_in");
   }
 
   @Test
