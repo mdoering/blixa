@@ -51,7 +51,7 @@ class MeApplicationIT extends AbstractPostgresIT {
             .contentType(MediaType.APPLICATION_JSON).content("{\"email\":\"\",\"note\":\"hi\"}"))
        .andExpect(status().isBadRequest());
 
-    // valid application -> 200 (NOT 403: proves the ActiveUserFilter allow-list), email stored
+    // valid application -> 200 (NOT 403: proves the exemption in SecurityConfig), email stored
     mvc.perform(put("/api/me/application").with(user(orcid)).with(csrf())
             .contentType(MediaType.APPLICATION_JSON)
             .content("{\"email\":\"applicant@example.org\",\"note\":\"I curate beetles\"}"))

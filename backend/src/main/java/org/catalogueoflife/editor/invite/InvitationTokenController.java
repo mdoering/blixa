@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 // The invitee's side, addressed by the emailed token. The preview is public (/api/public/**:
 // permitAll + CSRF-exempt) so the accept page can show what the link is for before sign-in. Accept
-// needs a login; ActiveUserFilter exempts /api/invitations/ so a brand-new PENDING account can call it.
+// needs a login; SecurityConfig exempts /api/invitations/ so a brand-new PENDING account can call it.
 @RestController
 public class InvitationTokenController {
 

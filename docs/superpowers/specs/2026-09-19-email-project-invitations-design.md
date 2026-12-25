@@ -120,6 +120,7 @@ under the public prefix.
 Add a prefix exemption: `path.startsWith("/api/invitations/")`, alongside the exact-match
 `ALLOW` set, so a PENDING user can call accept. Only the accept endpoint lives under that prefix
 (the owner-side endpoints are under `/api/projects/...` and stay gated). Update the class comment.
+*(2026-12-25: the filter is gone; the exemption is now a matcher in `SecurityConfig`.)*
 
 ### `EmailService`
 

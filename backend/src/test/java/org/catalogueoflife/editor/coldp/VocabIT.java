@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import life.catalogue.api.model.CSLType;
 import life.catalogue.api.vocab.NomStatus;
 import org.catalogueoflife.editor.support.AbstractPostgresIT;
+import org.catalogueoflife.editor.user.AppUserService;
 import org.gbif.nameparser.api.Rank;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,10 +25,12 @@ class VocabIT extends AbstractPostgresIT {
 
   @Autowired MockMvc mvc;
   @Autowired ObjectMapper json;
+  @Autowired AppUserService users;
 
   @Test
   @WithMockUser(username = "vocabUser")
   void listsEnumVocabularies() throws Exception {
+    if (users.requireByUsernameOrNull("vocabUser") == null) users.createLocal("vocabUser", "pw", "vocabUser");
     String body = mvc.perform(get("/api/coldp/vocab"))
         .andExpect(status().isOk())
         // ranks are lower-cased (round-trip with NameUsage.rank's stored form)

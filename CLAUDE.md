@@ -70,8 +70,8 @@ holds references, `tree`, `project`, `validation`, `discussion`, `lock`, `auth`,
   compare — `coldp.clb.base-url`) and **Crossref/DataCite** (`CrossrefClient`/`DataciteClient`,
   DOI → structured reference).
 - **Auth:** ORCID OAuth2 + a local `dev`-profile login. Per-project roles owner/editor/viewer
-  (enforced via `projects.requireRole`), a global admin flag, and `ActiveUserFilter` gating
-  non-ACTIVE users.
+  (enforced via `projects.requireRole`), a global admin flag, and `ActiveAccount`, the default rule
+  in `SecurityConfig` that shuts out non-ACTIVE users (exceptions are listed there).
 
 **Frontend** (`src/`): routes in `App.tsx`; feature folders (`tree`, `names`, `references`,
 `discussions`, `projects`, `merge`, `child`, …). API wrappers in `src/api/*` sit over a shared

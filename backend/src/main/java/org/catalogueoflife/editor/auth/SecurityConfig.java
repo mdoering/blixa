@@ -33,7 +33,13 @@ public class SecurityConfig {
             // without auth, same as GET /pdf/{filename} itself is a public read, unlike the
             // authenticated POST/DELETE .../references/{id}/pdf under /api/**.
             .requestMatchers("/pdf/**").permitAll()
-            .anyRequest().authenticated())
+            // What a PENDING or DISABLED account may still do: load the SPA's "awaiting approval"
+            // screen, submit its access request, and accept a project invitation (which activates a
+            // PENDING account; InvitationService rejects DISABLED ones itself). Logging out is handled
+            // before these rules. /error is where the container renders a failed request.
+            .requestMatchers("/api/me", "/api/me/application", "/api/invitations/**", "/error")
+            .authenticated()
+            .anyRequest().access(new ActiveAccount(appUserMapper)))
         .csrf(csrf -> csrf
             .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
             .csrfTokenRequestHandler(new SpaCsrfTokenRequestHandler())
@@ -44,9 +50,6 @@ public class SecurityConfig {
             .ignoringRequestMatchers("/api/public/**"))
         .addFilterAfter(new CsrfCookieFilter(),
             org.springframework.security.web.authentication.www.BasicAuthenticationFilter.class)
-        // After auth is established, block non-ACTIVE accounts from the protected API (403), except
-        // /api/me + logout so a pending user can still load the SPA and see the approval screen.
-        .addFilterAfter(new ActiveUserFilter(appUserMapper), CsrfCookieFilter.class)
         .formLogin(form -> form
             .loginProcessingUrl("/api/auth/login")
             .successHandler((req, res, a) -> res.setStatus(HttpStatus.OK.value()))
@@ -66,6 +69,7 @@ public class SecurityConfig {
         .logout(out -> out.logoutUrl("/api/auth/logout")
             .logoutSuccessHandler((req, res, a) -> res.setStatus(HttpStatus.OK.value())))
         .exceptionHandling(ex -> ex
+            .accessDeniedHandler(new ActiveAccount.DeniedHandler())
             .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)));
     return http.build();
   }

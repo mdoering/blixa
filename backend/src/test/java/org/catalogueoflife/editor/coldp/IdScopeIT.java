@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.util.List;
 import org.catalogueoflife.editor.support.AbstractPostgresIT;
+import org.catalogueoflife.editor.user.AppUserService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -23,10 +24,12 @@ class IdScopeIT extends AbstractPostgresIT {
 
   @Autowired MockMvc mvc;
   @MockitoBean IdScopeService idScopeService;
+  @Autowired AppUserService users;
 
   @Test
   @WithMockUser(username = "idScopeUser")
   void listsScopesFromService() throws Exception {
+    if (users.requireByUsernameOrNull("idScopeUser") == null) users.createLocal("idScopeUser", "pw", "idScopeUser");
     when(idScopeService.scopes()).thenReturn(List.of(
         new IdScope("col", "Catalogue of Life", "https://www.catalogueoflife.org/building/identifier"),
         new IdScope("ipni", "IPNI", "https://www.ipni.org"),

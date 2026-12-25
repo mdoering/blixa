@@ -71,7 +71,7 @@ class InvitationAcceptIT extends AbstractPostgresIT {
        .andExpect(jsonPath("$.status").value("VALID"));
     mvc.perform(get("/api/public/invitations/no-such-token")).andExpect(status().isNotFound());
 
-    // a brand-new ORCID sign-up is PENDING with no email; accept must get past ActiveUserFilter
+    // a brand-new ORCID sign-up is PENDING with no email; accept must get past the ActiveAccount rule
     String orcid = "0000-0002-9999-0201";
     users.upsertFromOrcid(orcid, "Ina Invitee", "Ina", "Invitee");
     mvc.perform(post("/api/invitations/" + token + "/accept").with(csrf()).with(user(orcid)))

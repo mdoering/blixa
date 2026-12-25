@@ -27,6 +27,9 @@ toggle the admin flag.
 - **Enforcement — `ActiveUserFilter`** (OncePerRequestFilter in the chain): an authenticated user whose
   state ≠ ACTIVE gets **403** on any `/api/**` except `/api/me`, `/api/auth/logout`, and the permitAll
   surface — so a PENDING user can load the SPA and see a "pending approval" screen but can't act.
+  *(2026-12-25: replaced by `ActiveAccount`, the default rule in `SecurityConfig`. The filter compared
+  the raw request URI, so `/%61pi/projects` got past it. Everything is now closed to non-ACTIVE
+  accounts unless `SecurityConfig` lists it as an exception.)*
 - **Admin API** (`/api/admin/users`, global-admin only via `requireAdmin`):
   - `GET` → list users `{id, username, orcid, displayName, state, isAdmin}`.
   - `POST /{id}/state {state}` → approve (→ACTIVE) / disable (→DISABLED) / reactivate.
