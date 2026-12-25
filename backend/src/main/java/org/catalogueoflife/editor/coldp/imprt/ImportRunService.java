@@ -569,6 +569,11 @@ public class ImportRunService {
           resolveUsageRef(ctx, nameIdToUsage, row.get(ColdpTerm.basionymID), "basionym", rowId);
       if (p.usage().getStatus().isTaxon()) {
         Integer parentNewId = resolveUsageRef(ctx, null, row.get(ColdpTerm.parentID), "parent", rowId);
+        // Some databases mark a root by naming it as its own parent (name_usage_not_own_parent).
+        if (parentNewId != null && parentNewId.equals(p.usage().getId())) {
+          ctx.issue("name_usage", rowId, "is its own parent — imported without a parent");
+          parentNewId = null;
+        }
         usages.updateHierarchy(ctx.projectId, p.usage().getId(), parentNewId, userId);
       } else {
         Integer acceptedNewId = resolveUsageRef(ctx, null, row.get(ColdpTerm.parentID), "parent", rowId);

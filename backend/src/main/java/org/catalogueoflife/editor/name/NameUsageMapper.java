@@ -221,8 +221,9 @@ public interface NameUsageMapper {
   // reference_id has NO array FK (see V3__name_core.sql's comment), so unlike
   // published_in_reference_id above there is no DB-level ON DELETE SET NULL to lean on; this is
   // ReferenceService.delete's read side for finding both the array-cleanup targets AND the usages
-  // that need a ValidationEvent republished.
-  @Select("SELECT id FROM name_usage WHERE project_id = #{projectId} AND #{referenceId} = ANY(reference_id)")
+  // that need a ValidationEvent republished. `@>` rather than `= ANY(...)`, because only the former
+  // can use the GIN index on reference_id.
+  @Select("SELECT id FROM name_usage WHERE project_id = #{projectId} AND reference_id @> ARRAY[#{referenceId}]::integer[]")
   List<Integer> findUsageIdsCitingReference(@Param("projectId") int projectId,
       @Param("referenceId") int referenceId);
 
@@ -235,7 +236,7 @@ public interface NameUsageMapper {
   @Update("""
       UPDATE name_usage SET reference_id = array_remove(reference_id, #{referenceId}),
           modified_by = #{modifiedBy}, modified = now()
-      WHERE project_id = #{projectId} AND #{referenceId} = ANY(reference_id)
+      WHERE project_id = #{projectId} AND reference_id @> ARRAY[#{referenceId}]::integer[]
       """)
   int removeReferenceIdFromAll(@Param("projectId") int projectId, @Param("referenceId") int referenceId,
       @Param("modifiedBy") int modifiedBy);

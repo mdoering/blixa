@@ -80,7 +80,7 @@ public interface MergeRecordsMapper {
   @Select("""
       SELECT
         (SELECT count(*) FROM name_usage    WHERE project_id = #{pid} AND published_in_reference_id = #{id}) AS "publishedIn",
-        (SELECT count(*) FROM name_usage    WHERE project_id = #{pid} AND #{id} = ANY(reference_id))          AS "citedBy",
+        (SELECT count(*) FROM name_usage    WHERE project_id = #{pid} AND reference_id @> ARRAY[#{id}]::integer[]) AS "citedBy",
         (SELECT count(*) FROM name_relation WHERE project_id = #{pid} AND reference_id = #{id})               AS "nameRelations",
         (SELECT count(*) FROM type_material WHERE project_id = #{pid} AND reference_id = #{id})               AS "typeMaterial",
         (SELECT count(*) FROM vernacular    WHERE project_id = #{pid} AND reference_id = #{id})               AS vernacular,
@@ -93,9 +93,9 @@ public interface MergeRecordsMapper {
   @Update("UPDATE name_usage SET published_in_reference_id = #{survivor} WHERE project_id = #{pid} AND published_in_reference_id = #{merged}")
   int repointPublishedIn(@Param("pid") int pid, @Param("merged") int merged, @Param("survivor") int survivor);
   // array column: replace merged->survivor in every citing usage's reference_id[], then de-dup the array
-  @Update("UPDATE name_usage SET reference_id = array_replace(reference_id, #{merged}, #{survivor}) WHERE project_id = #{pid} AND #{merged} = ANY(reference_id)")
+  @Update("UPDATE name_usage SET reference_id = array_replace(reference_id, #{merged}, #{survivor}) WHERE project_id = #{pid} AND reference_id @> ARRAY[#{merged}]::integer[]")
   int repointReferenceArray(@Param("pid") int pid, @Param("merged") int merged, @Param("survivor") int survivor);
-  @Update("UPDATE name_usage SET reference_id = (SELECT array_agg(DISTINCT e) FROM unnest(reference_id) e) WHERE project_id = #{pid} AND #{survivor} = ANY(reference_id)")
+  @Update("UPDATE name_usage SET reference_id = (SELECT array_agg(DISTINCT e) FROM unnest(reference_id) e) WHERE project_id = #{pid} AND reference_id @> ARRAY[#{survivor}]::integer[]")
   int dedupReferenceArray(@Param("pid") int pid, @Param("survivor") int survivor);
 
   @Update("UPDATE name_relation SET reference_id = #{survivor} WHERE project_id = #{pid} AND reference_id = #{merged}") int repointRefNameRelation(@Param("pid") int pid, @Param("merged") int merged, @Param("survivor") int survivor);

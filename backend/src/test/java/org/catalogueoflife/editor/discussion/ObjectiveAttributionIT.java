@@ -1,7 +1,9 @@
 package org.catalogueoflife.editor.discussion;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -51,6 +53,35 @@ class ObjectiveAttributionIT extends AbstractPostgresIT {
             .content("{\"title\":\"" + title + "\"}"))
         .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
     return json.readTree(body).get("id").asLong();
+  }
+
+  // The change and the lock made under a deleted objective stay, without it (V14 foreign keys).
+  @Test
+  void deletingAnObjectiveKeepsItsChangesAndLocks() throws Exception {
+    ensureUser("objOwner");
+    long pid = createProject("objdelete");
+    long objId = createObjective(pid, "Short-lived");
+    String created = mvc.perform(post("/api/projects/" + pid + "/usages").with(csrf())
+            .header("X-Objective-Id", objId)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"scientificName\":\"Aus bus\",\"rank\":\"species\",\"status\":\"ACCEPTED\"}"))
+        .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+    mvc.perform(post("/api/projects/" + pid + "/locks").with(csrf())
+            .header("X-Objective-Id", objId)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"entityType\":\"name_usage\",\"entityId\":" + json.readTree(created).get("id") + "}"))
+        .andExpect(status().isOk());
+
+    mvc.perform(delete("/api/projects/" + pid + "/discussions/" + objId).with(csrf()))
+        .andExpect(status().isNoContent());
+
+    mvc.perform(get("/api/projects/" + pid + "/changes"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].discussionId").value(nullValue()));
+    mvc.perform(get("/api/projects/" + pid + "/locks"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(1));
   }
 
   @Test

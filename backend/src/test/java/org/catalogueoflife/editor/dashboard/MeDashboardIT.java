@@ -5,6 +5,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import org.catalogueoflife.editor.project.ProjectMember;
@@ -101,6 +102,26 @@ class MeDashboardIT extends AbstractPostgresIT {
 
     // non-admin -> no pending-users section.
     assertThat(dash.get("pendingUsers").isNull()).isTrue();
+  }
+
+  // Several edits of one name count once, at the time of the last one.
+  @Test
+  void recentTaxaListsEachNameOnceByItsLatestEdit() throws Exception {
+    ensureUser("dashRecent");
+    long p = createProject("dashRecent", "dashRecent");
+    createUsage(p, "Aus aaa", "accepted", "dashRecent");
+    createUsage(p, "Bus bbb", "accepted", "dashRecent");
+    JsonNode recent = dashboardAs("dashRecent").get("recentTaxa");
+    assertThat(recent.get(0).get("scientificName").asString()).isEqualTo("Bus bbb");
+    int aus = recent.get(1).get("usageId").asInt();
+
+    mvc.perform(put("/api/projects/" + p + "/usages/" + aus + "/identifiers").with(user("dashRecent")).with(csrf())
+            .contentType(MediaType.APPLICATION_JSON).content("{\"alternativeId\":[\"col:X\"],\"version\":0}"))
+        .andExpect(status().isOk());
+
+    recent = dashboardAs("dashRecent").get("recentTaxa");
+    assertThat(recent.size()).isEqualTo(2);
+    assertThat(recent.get(0).get("scientificName").asString()).isEqualTo("Aus aaa");
   }
 
   @Test

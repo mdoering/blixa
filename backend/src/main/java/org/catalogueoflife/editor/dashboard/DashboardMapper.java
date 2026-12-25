@@ -78,19 +78,25 @@ public interface DashboardMapper {
       """)
   List<LockRow> myLocks(@Param("userId") int userId);
 
-  // A name_usage the caller most recently edited (latest change per usage), newest first.
+  // A name_usage the caller most recently edited (latest change per usage), newest first. Reads the
+  // caller's changes newest first and skips any that a later one of theirs supersedes, so it stops
+  // after `limit` names instead of grouping their whole history.
   record RecentTaxon(int projectId, int usageId, String scientificName, OffsetDateTime editedAt) {}
 
   @Select("""
       <script>
       SELECT c.project_id AS projectId, c.entity_id AS usageId, n.scientific_name AS scientificName,
-             MAX(c.at) AS editedAt
+             c.at AS editedAt
       FROM change c
       JOIN name_usage n ON n.project_id = c.project_id AND n.id = c.entity_id
       WHERE c.user_id = #{userId} AND c.entity_type = 'name_usage'
         AND c.project_id IN <foreach item='id' collection='pids' open='(' separator=',' close=')'>#{id}</foreach>
-      GROUP BY c.project_id, c.entity_id, n.scientific_name
-      ORDER BY editedAt DESC
+        AND NOT EXISTS (
+          SELECT 1 FROM change later
+          WHERE later.project_id = c.project_id AND later.entity_type = c.entity_type
+            AND later.entity_id = c.entity_id AND later.user_id = c.user_id
+            AND (later.at, later.id) > (c.at, c.id))
+      ORDER BY c.at DESC, c.id DESC
       LIMIT #{limit}
       </script>
       """)

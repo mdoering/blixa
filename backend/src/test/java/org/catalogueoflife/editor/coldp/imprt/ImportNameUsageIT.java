@@ -156,6 +156,34 @@ class ImportNameUsageIT extends AbstractPostgresIT {
     return Files.readAllBytes(zip);
   }
 
+  // A root that names itself as its parent is imported as a plain root, with an issue.
+  @Test
+  @WithMockUser(username = "importSelfParentOwner")
+  void importsASelfParentedTaxonAsRoot(@TempDir Path tmp) throws Exception {
+    ensureUser("importSelfParentOwner");
+    Path dir = Files.createDirectories(tmp.resolve("archive"));
+    ColdpMetadata.write(dir, new ColdpMetadataDto("Self Parent", null, null, null, null, null));
+    ColdpTsv.writeFile(dir, ColdpTerm.NameUsage, List.of(
+        row(ColdpTerm.ID, "1", ColdpTerm.parentID, "1", ColdpTerm.scientificName, "Aus",
+            ColdpTerm.rank, "genus", ColdpTerm.status, "accepted"),
+        row(ColdpTerm.ID, "2", ColdpTerm.parentID, "1", ColdpTerm.scientificName, "Aus bus",
+            ColdpTerm.rank, "species", ColdpTerm.status, "accepted")));
+    Path zip = tmp.resolve("archive.zip");
+    ColdpZip.zipFolder(dir, zip);
+
+    String started = mvc.perform(multipart("/api/projects/import").with(csrf())
+            .file(new MockMultipartFile("file", "self.zip", "application/zip", Files.readAllBytes(zip))))
+        .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+    JsonNode done = pollUntilTerminal(json.readTree(started).get("id").asLong());
+
+    assertThat(done.get("status").asString()).as("import result: %s", done).isEqualTo("DONE");
+    assertThat(done.get("issues").toString()).contains("its own parent");
+    String roots = mvc.perform(get("/api/projects/" + done.get("projectId") + "/tree/roots"))
+        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+    assertThat(json.readTree(roots).size()).isEqualTo(1);
+    assertThat(json.readTree(roots).get(0).get("childCount").asInt()).isEqualTo(1);
+  }
+
   @Test
   @WithMockUser(username = "importNameUsageOwner")
   void importsNameUsagesWithTwoPhaseRemapAndStatusInverse(@TempDir Path tmp) throws Exception {
