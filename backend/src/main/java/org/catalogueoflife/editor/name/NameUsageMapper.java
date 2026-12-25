@@ -212,7 +212,7 @@ public interface NameUsageMapper {
 
   // Every usage in the project citing a given reference as its published_in -- when the reference
   // changes, these are the usages whose year_vs_reference finding may now read differently
-  // (validation/ValidationTrigger fires one ValidationEvent per id this returns; see
+  // (ReferenceService publishes one ValidationEvent per id this returns; see
   // ReferenceService.update).
   @Select("SELECT id FROM name_usage WHERE project_id = #{projectId} AND published_in_reference_id = #{refId}")
   List<Integer> findIdsByPublishedInReference(@Param("projectId") int projectId, @Param("refId") int refId);

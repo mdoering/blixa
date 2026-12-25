@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -42,6 +43,7 @@ class AutoRevalidateIT extends AbstractPostgresIT {
   @Autowired MockMvc mvc;
   @Autowired AppUserService users;
   @Autowired ObjectMapper json;
+  @Autowired JdbcTemplate db;
 
   private void ensureUser(String username) {
     AppUser existing = users.requireByUsernameOrNull(username);
@@ -229,5 +231,32 @@ class AutoRevalidateIT extends AbstractPostgresIT {
         && hasIssue(issues, usageId, "missing_published_in", "info"));
     assertThat(hasIssue(after, usageId, "year_vs_reference", "warning")).isFalse();
     assertThat(hasIssue(after, usageId, "missing_published_in", "info")).isTrue();
+  }
+
+  // One request that changes what validation finds for many usages must reach every one of them: with
+  // one task per usage, everything past the executor's queue was rejected and never validated.
+  @Test
+  @WithMockUser(username = "autoRevalidateBurstOwner")
+  void deletingAReferenceRevalidatesEveryNameThatCitesIt() throws Exception {
+    ensureUser("autoRevalidateBurstOwner");
+    int names = 1500;
+    long pid = createProject("autorevalidateburst");
+    long refId = createReference(pid, "Smith 1900 Some paper", "1900");
+    db.update("INSERT INTO name_usage(project_id, id, scientific_name, rank, status, "
+        + "published_in_reference_id, modified_by) "
+        + "SELECT ?, 1000 + g, 'Aus x' || g, 'species', 'ACCEPTED', ?, ? FROM generate_series(1, ?) g",
+        pid, refId, users.requireByUsernameOrNull("autoRevalidateBurstOwner").getId(), names);
+
+    mvc.perform(delete("/api/projects/" + pid + "/references/" + refId).with(csrf()))
+        .andExpect(status().isNoContent());
+
+    Instant deadline = Instant.now().plus(Duration.ofSeconds(60));
+    int validated;
+    while ((validated = db.queryForObject(
+        "SELECT count(DISTINCT entity_id) FROM issue WHERE project_id = ? AND rule = 'missing_published_in'",
+        Integer.class, pid)) < names && Instant.now().isBefore(deadline)) {
+      Thread.sleep(POLL_INTERVAL.toMillis());
+    }
+    assertThat(validated).isEqualTo(names);
   }
 }

@@ -20,9 +20,12 @@ public class ValidationAsyncConfig {
   @Bean(EXECUTOR_BEAN)
   public Executor validationTaskExecutor() {
     ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-    executor.setCorePoolSize(2);
+    // core == max: a pool only grows past its core size once the queue is full, which this queue is
+    // not meant to be. A task is one transaction's worth of usage ids and a rejected one leaves
+    // stale issues behind, so the queue has room for edits arriving behind a few long bulk tasks.
+    executor.setCorePoolSize(4);
     executor.setMaxPoolSize(4);
-    executor.setQueueCapacity(200);
+    executor.setQueueCapacity(10_000);
     executor.setThreadNamePrefix("validation-");
     executor.initialize();
     return executor;
