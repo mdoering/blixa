@@ -16,6 +16,7 @@ public record ColMatchRunResponse(
     Integer added,
     Integer updated,
     Integer unmatched,
+    Integer failed,
     OffsetDateTime startedAt,
     OffsetDateTime finishedAt,
     String error) {
@@ -23,6 +24,7 @@ public record ColMatchRunResponse(
   public static ColMatchRunResponse of(org.catalogueoflife.editor.col.ColMatchRun r) {
     return new ColMatchRunResponse(r.getId(), r.getProjectId(), r.getStatus(), r.getTotal(),
         r.getProcessed(), r.getVerified(), r.getAdded(), r.getUpdated(), r.getUnmatched(),
+        r.getFailed(),
         r.getStartedAt(), r.getFinishedAt(), r.getError());
   }
 }

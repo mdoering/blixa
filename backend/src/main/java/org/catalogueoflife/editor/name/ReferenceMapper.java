@@ -4,12 +4,14 @@ import java.util.List;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Result;
 import org.apache.ibatis.annotations.ResultMap;
 import org.apache.ibatis.annotations.Results;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
+import org.apache.ibatis.cursor.Cursor;
 import org.catalogueoflife.editor.name.dto.ContainerTitleFacet;
 
 @Mapper
@@ -68,13 +70,11 @@ public interface ReferenceMapper {
   @Select("SELECT id FROM reference WHERE project_id = #{projectId} ORDER BY id")
   List<Integer> findIds(@Param("projectId") int projectId);
 
-  // Which of the given reference ids actually exist in this project -- ValidationService uses this
-  // to detect a usage's dangling taxonomic reference_id[] entries (DanglingReferenceRule). Callers
-  // must guard against an empty `ids` list (an empty IN (...) is a SQL error).
-  @Select({"<script>",
-      "SELECT id FROM reference WHERE project_id = #{projectId} AND id IN",
-      "<foreach item='rid' collection='ids' open='(' separator=',' close=')'>#{rid}</foreach>",
-      "</script>"})
+  // Which of the given reference ids actually exist in this project.
+  @Select("""
+      SELECT id FROM reference WHERE project_id = #{projectId}
+        AND id = ANY(#{ids,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler})
+      """)
   List<Integer> existingIds(@Param("projectId") int projectId, @Param("ids") List<Integer> ids);
 
   // Every record of a name (distribution, type material, ...) that cites this reference.
@@ -101,25 +101,26 @@ public interface ReferenceMapper {
   @ResultMap("referenceResult")
   List<Reference> findAllByProject(@Param("projectId") int projectId);
 
-  // Paged reference listing with optional full-text citation search and an optional year range.
-  // Backs both the bare list (all filters null -> every reference, id order) and the search box.
+  // The same, read as it is needed instead of all at once. To be used within a transaction.
+  @Select("SELECT * FROM reference WHERE project_id = #{projectId} ORDER BY id")
+  @Options(fetchSize = 1000)
+  @ResultMap("referenceResult")
+  Cursor<Reference> streamByProject(@Param("projectId") int projectId);
+
+  // The filters of the References page, each optional:
   //  * q: native pg full-text over the citation (websearch_to_tsquery, 'simple' config) -- matches
-  //    whole words anywhere in the citation, ranked by ts_rank -- or every word of q as a word
-  //    prefix (SearchTerms.prefixTsQuery), so a picker finds "Johnson" while typing "Johns". Replaces the old trigram `%`, which
-  //    returned nothing for ordinary queries (a short term's similarity to a long citation is below
-  //    the pg_trgm threshold). See V26__reference_citation_fts.sql.
+  //    whole words anywhere in the citation -- or every word of q as a word prefix
+  //    (SearchTerms.prefixTsQuery), so a picker finds "Johnson" while typing "Johns". citation_words
+  //    holds the words of the citation (V17).
   //  * yearFrom/yearTo: inclusive bounds on the 4-digit year parsed out of the free-text `issued`
   //    (CSL date). A reference whose `issued` has no 4-digit run is excluded once a year bound is
   //    set. Service passes a blank q as null so the <if> drops the full-text predicate entirely.
-  @Select("""
-      <script>
-      SELECT * FROM reference
-      WHERE project_id = #{projectId}
+  String SEARCH_FILTER = """
       <bind name="qPrefix" value="@org.catalogueoflife.editor.name.SearchTerms@prefixTsQuery(q)"/>
       <if test="q != null and q != ''">
-        AND (to_tsvector('simple', coalesce(citation, '')) @@ websearch_to_tsquery('simple', #{q})
+        AND (citation_words @@ websearch_to_tsquery('simple', #{q})
         <if test="qPrefix != null">
-          OR to_tsvector('simple', coalesce(citation, '')) @@ to_tsquery('simple', #{qPrefix})
+          OR citation_words @@ to_tsquery('simple', #{qPrefix})
         </if>)
       </if>
       <if test="yearFrom != null">
@@ -128,20 +129,25 @@ public interface ReferenceMapper {
       <if test="yearTo != null">
         AND substring(issued from '\\d{4}')::int &lt;= #{yearTo}
       </if>
-      <choose>
-        <when test="q != null and q != ''">
-          ORDER BY ts_rank(to_tsvector('simple', coalesce(citation, '')),
-                           websearch_to_tsquery('simple', #{q})) DESC,
-          <if test="qPrefix != null">
-                   ts_rank(to_tsvector('simple', coalesce(citation, '')),
-                           to_tsquery('simple', #{qPrefix})) DESC,
-          </if>
-                   id
-        </when>
-        <otherwise>
-          ORDER BY id
-        </otherwise>
-      </choose>
+      """;
+
+  // The best match first, else by id.
+  String SEARCH_ORDER = """
+      ORDER BY
+      <if test="q != null and q != ''">
+        ts_rank(citation_words, websearch_to_tsquery('simple', #{q})) DESC,
+        <if test="qPrefix != null">
+          ts_rank(citation_words, to_tsquery('simple', #{qPrefix})) DESC,
+        </if>
+      </if>
+      id
+      """;
+
+  @Select("""
+      <script>
+      SELECT * FROM reference
+      WHERE project_id = #{projectId}
+      """ + SEARCH_FILTER + SEARCH_ORDER + """
       LIMIT #{limit} OFFSET #{offset}
       </script>
       """)
@@ -150,25 +156,26 @@ public interface ReferenceMapper {
       @Param("yearFrom") Integer yearFrom, @Param("yearTo") Integer yearTo,
       @Param("limit") int limit, @Param("offset") int offset);
 
+  // All matches of search, with the columns of the table only. To be read within a transaction.
+  @Select("""
+      <script>
+      SELECT id, project_id, citation, doi, issued FROM reference
+      WHERE project_id = #{projectId}
+      """ + SEARCH_FILTER + SEARCH_ORDER + """
+      </script>
+      """)
+  @Options(fetchSize = 1000)
+  @ResultMap("referenceResult")
+  Cursor<Reference> streamSearch(@Param("projectId") int projectId, @Param("q") String q,
+      @Param("yearFrom") Integer yearFrom, @Param("yearTo") Integer yearTo);
+
   // Total number of references matching search()'s filters (same WHERE, no ORDER/LIMIT/OFFSET) --
   // the list endpoint's row count for accurate paging ("Page N of M", precise last-page detection).
   @Select("""
       <script>
       SELECT count(*) FROM reference
       WHERE project_id = #{projectId}
-      <bind name="qPrefix" value="@org.catalogueoflife.editor.name.SearchTerms@prefixTsQuery(q)"/>
-      <if test="q != null and q != ''">
-        AND (to_tsvector('simple', coalesce(citation, '')) @@ websearch_to_tsquery('simple', #{q})
-        <if test="qPrefix != null">
-          OR to_tsvector('simple', coalesce(citation, '')) @@ to_tsquery('simple', #{qPrefix})
-        </if>)
-      </if>
-      <if test="yearFrom != null">
-        AND substring(issued from '\\d{4}')::int &gt;= #{yearFrom}
-      </if>
-      <if test="yearTo != null">
-        AND substring(issued from '\\d{4}')::int &lt;= #{yearTo}
-      </if>
+      """ + SEARCH_FILTER + """
       </script>
       """)
   long searchCount(@Param("projectId") int projectId, @Param("q") String q,

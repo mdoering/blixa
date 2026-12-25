@@ -117,6 +117,19 @@ public interface TreeMapper {
       """)
   List<SubtreeRow> subtreeUsages(@Param("projectId") int projectId, @Param("rootId") int rootId);
 
+  // The synonyms of these accepted names, by name. parentId is the accepted name.
+  @Select("""
+      SELECT s.id, sa.accepted_id AS parentId, s.scientific_name AS scientificName, s.authorship, s.rank,
+             NULL::boolean AS extinct
+      FROM synonym_accepted sa
+      JOIN name_usage s ON s.project_id = sa.project_id AND s.id = sa.synonym_id
+      WHERE sa.project_id = #{projectId}
+        AND sa.accepted_id = ANY(#{acceptedIds,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler})
+      ORDER BY s.scientific_name, s.id
+      """)
+  List<SubtreeRow> synonymsOf(@Param("projectId") int projectId,
+      @Param("acceptedIds") List<Integer> acceptedIds);
+
   // Optimistic-locked reparent: 0 affected rows means either the usage no longer exists (already
   // deleted by another actor) or -- far more likely -- version is stale (concurrent edit);
   // TreeService.move turns that into a 409, matching NameUsageMapper.update's CAS pattern.

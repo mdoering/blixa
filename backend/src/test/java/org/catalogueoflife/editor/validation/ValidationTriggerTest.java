@@ -2,6 +2,7 @@ package org.catalogueoflife.editor.validation;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -10,7 +11,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.task.TaskRejectedException;
@@ -51,9 +56,8 @@ class ValidationTriggerTest {
 
     assertThat(tasks).hasSize(1);
     tasks.getFirst().run();
-    for (int i = 1; i <= 5001; i++) {
-      verify(service).revalidateUsage(7, i);
-    }
+    verify(service).revalidateUsages(7,
+        IntStream.rangeClosed(1, 5001).boxed().collect(Collectors.toCollection(LinkedHashSet::new)));
     verifyNoMoreInteractions(service);
   }
 
@@ -66,12 +70,10 @@ class ValidationTriggerTest {
   }
 
   @Test
-  void aFailingUsageDoesNotStopTheOthers() {
-    doThrow(new IllegalStateException("bad rule")).when(service).revalidateUsage(7, 2);
-    trigger.onBulkValidationEvent(new BulkValidationEvent(7, List.of(1, 2, 3)));
+  void aFailureStaysInTheBackground() {
+    doThrow(new IllegalStateException("bad rule")).when(service).revalidateUsages(7, Set.of(1));
+    trigger.onBulkValidationEvent(new BulkValidationEvent(7, List.of(1)));
     assertThatCode(() -> tasks.getFirst().run()).doesNotThrowAnyException();
-    verify(service).revalidateUsage(7, 1);
-    verify(service).revalidateUsage(7, 3);
   }
 
   @Test
@@ -80,6 +82,6 @@ class ValidationTriggerTest {
       throw new TaskRejectedException("full");
     });
     assertThatCode(() -> full.onValidationEvent(ValidationEvent.forUsage(7, 1))).doesNotThrowAnyException();
-    verify(service, never()).revalidateUsage(anyInt(), anyInt());
+    verify(service, never()).revalidateUsages(anyInt(), any());
   }
 }

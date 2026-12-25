@@ -30,4 +30,17 @@ public interface SynonymyMapper {
   // `types` are the normalized homotypic labels (RelTypes.HOMOTYPIC_LABELS); must be non-empty.
   List<Integer> homotypicClosure(@Param("projectId") int projectId, @Param("usageId") int usageId,
       @Param("types") List<String> types);
+
+  // Every pair of names of the project related by one of these types, for working out the homotypic
+  // groups of many names at once.
+  @Select("""
+      SELECT usage_id, related_usage_id FROM name_relation
+      WHERE project_id = #{projectId} AND related_usage_id IS NOT NULL
+        AND lower(regexp_replace(btrim(type), '[_-]', ' ', 'g'))
+          = ANY(#{types,typeHandler=org.catalogueoflife.editor.name.StringArrayTypeHandler})
+      """)
+  List<HomotypicLink> findHomotypicLinks(@Param("projectId") int projectId,
+      @Param("types") List<String> types);
+
+  record HomotypicLink(Integer usageId, Integer relatedUsageId) {}
 }

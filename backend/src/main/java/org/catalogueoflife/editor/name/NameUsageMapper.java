@@ -1,15 +1,20 @@
 package org.catalogueoflife.editor.name;
 
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Result;
 import org.apache.ibatis.annotations.ResultMap;
 import org.apache.ibatis.annotations.Results;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
+import org.apache.ibatis.cursor.Cursor;
 import org.catalogueoflife.editor.name.dto.IdStatus;
 import org.catalogueoflife.editor.name.dto.RankName;
 import org.catalogueoflife.editor.name.dto.UsageCounts;
@@ -110,9 +115,7 @@ public interface NameUsageMapper {
   NameUsage findChildByIdentifier(@Param("projectId") int projectId, @Param("parentId") int parentId,
       @Param("identifier") String identifier);
 
-  // The same full-row projection findByIdInProject uses (including the taxon_info LEFT JOIN), but
-  // for every usage in the project rather than a single id, id-ordered for a stable/deterministic
-  // file -- ColDP export's NameUsage.tsv source (coldp/export/NameUsageColdpWriter.write).
+  // Every name of a project in full, by id. For small projects only, see streamByProject.
   @Select("""
       SELECT nu.*, ti.extinct, ti.environment,
              ti.temporal_range_start, ti.temporal_range_end
@@ -124,19 +127,65 @@ public interface NameUsageMapper {
   @ResultMap("nameUsageResult")
   List<NameUsage> findAllByProject(@Param("projectId") int projectId);
 
+  // The same, read as it is needed instead of all at once. To be used within a transaction.
+  @Select("""
+      SELECT nu.*, ti.extinct, ti.environment,
+             ti.temporal_range_start, ti.temporal_range_end
+      FROM name_usage nu
+      LEFT JOIN taxon_info ti ON ti.project_id = nu.project_id AND ti.usage_id = nu.id
+      WHERE nu.project_id = #{projectId}
+      ORDER BY nu.id
+      """)
+  @Options(fetchSize = 1000)
+  @ResultMap("nameUsageResult")
+  Cursor<NameUsage> streamByProject(@Param("projectId") int projectId);
+
+  // The names with these ids, by id. In parts, so that a long list makes no huge result.
+  default Map<Integer, NameUsage> findMap(int projectId, Collection<Integer> ids) {
+    List<Integer> all = List.copyOf(ids);
+    Map<Integer, NameUsage> found = new HashMap<>();
+    for (int from = 0; from < all.size(); from += 1000) {
+      findByIds(projectId, all.subList(from, Math.min(from + 1000, all.size())))
+          .forEach(u -> found.put(u.getId(), u));
+    }
+    return found;
+  }
+
+  // Every name with a parent, and that parent.
+  @Select("SELECT id, parent_id FROM name_usage WHERE project_id = #{projectId} AND parent_id IS NOT NULL")
+  List<ParentLink> findParentLinks(@Param("projectId") int projectId);
+
+  record ParentLink(Integer id, Integer parentId) {}
+
   // Only id and status of every usage: what MergeService needs to compare the statuses of matched
   // names, without loading both projects in full.
   @Select("SELECT id, status FROM name_usage WHERE project_id = #{projectId}")
   List<IdStatus> findStatuses(@Param("projectId") int projectId);
 
-  // Unified list/search: q/rank/status are each optional (null -> unfiltered), ANDed together.
-  // q is the pg_trgm fuzzy filter (scientific_name % q) or a name prefix (SearchTerms.prefixLike,
-  // ranked first) -- trigram similarity alone misses short input like "Pan"; rank/status are exact matches
-  // against their STORED string form (rank: the name-parser Rank's lower-cased name(); status:
-  // the Status enum's name()) -- NameUsageService normalizes caller-supplied filter values into
-  // that form before calling this. Order is by similarity when q is present (best match first),
-  // else alphabetical by scientificName -- matches countMatches' filter set exactly so `total`
-  // (ignoring limit/offset) is always consistent with `items`.
+  // The filters of the Names page: q, rank and status, each optional. q finds
+  //  - names that start with it, and nothing else as long as it is only one or two letters,
+  //  - names with a word that starts with it, so "leo" finds Panthera leo,
+  //  - from five letters on also names spelled similarly (pg_trgm).
+  // rank and status are compared with their stored form, which the caller has to bring them into.
+  String SEARCH_FILTER = """
+      <bind name="qLike" value="@org.catalogueoflife.editor.name.SearchTerms@prefixLike(q)"/>
+      <bind name="qLetters" value="q == null ? 0 : q.trim().length()"/>
+      <if test="q != null">AND (lower(nu.scientific_name) LIKE lower(#{qLike})
+        <if test="qLetters &gt; 2">OR nu.scientific_name ILIKE '% ' || #{qLike}</if>
+        <if test="qLetters &gt; 4">OR nu.scientific_name % #{q}</if>)</if>
+      <if test="rank != null">AND nu.rank = #{rank}</if>
+      <if test="status != null">AND nu.status = #{status}</if>
+      """;
+
+  // The best match first, else by name. The id makes the order of equal names the same on each page.
+  String SEARCH_ORDER = """
+      ORDER BY
+      <if test="qLetters &gt; 2">lower(nu.scientific_name) LIKE lower(#{qLike}) DESC,
+        nu.scientific_name ILIKE '% ' || #{qLike} DESC,
+        similarity(nu.scientific_name, #{q}) DESC,</if>
+      nu.scientific_name, nu.id
+      """;
+
   @Select("""
       <script>
       SELECT nu.*, ti.extinct, ti.environment,
@@ -144,15 +193,7 @@ public interface NameUsageMapper {
       FROM name_usage nu
       LEFT JOIN taxon_info ti ON ti.project_id = nu.project_id AND ti.usage_id = nu.id
       WHERE nu.project_id = #{projectId}
-      <bind name="qLike" value="@org.catalogueoflife.editor.name.SearchTerms@prefixLike(q)"/>
-      <if test="q != null">AND (nu.scientific_name % #{q} OR nu.scientific_name ILIKE #{qLike})</if>
-      <if test="rank != null">AND nu.rank = #{rank}</if>
-      <if test="status != null">AND nu.status = #{status}</if>
-      <choose>
-        <when test="q != null">ORDER BY nu.scientific_name ILIKE #{qLike} DESC,
-        similarity(nu.scientific_name, #{q}) DESC, nu.scientific_name</when>
-        <otherwise>ORDER BY nu.scientific_name</otherwise>
-      </choose>
+      """ + SEARCH_FILTER + SEARCH_ORDER + """
       LIMIT #{limit} OFFSET #{offset}
       </script>
       """)
@@ -161,32 +202,39 @@ public interface NameUsageMapper {
       @Param("rank") String rank, @Param("status") String status,
       @Param("limit") int limit, @Param("offset") int offset);
 
-  // Same filter set as searchItems (q/rank/status), no limit/offset/order -- the total that drives
-  // UsagePage.total independent of the page being fetched.
+  // All matches of searchItems, with the columns of the table only. To be read within a transaction.
   @Select("""
       <script>
-      SELECT COUNT(*) FROM name_usage
-      WHERE project_id = #{projectId}
-      <bind name="qLike" value="@org.catalogueoflife.editor.name.SearchTerms@prefixLike(q)"/>
-      <if test="q != null">AND (scientific_name % #{q} OR scientific_name ILIKE #{qLike})</if>
-      <if test="rank != null">AND rank = #{rank}</if>
-      <if test="status != null">AND status = #{status}</if>
+      SELECT nu.id, nu.project_id, nu.scientific_name, nu.authorship, nu.rank, nu.status
+      FROM name_usage nu
+      WHERE nu.project_id = #{projectId}
+      """ + SEARCH_FILTER + SEARCH_ORDER + """
+      </script>
+      """)
+  @Options(fetchSize = 1000)
+  @ResultMap("nameUsageResult")
+  Cursor<NameUsage> streamSearch(@Param("projectId") int projectId, @Param("q") String q,
+      @Param("rank") String rank, @Param("status") String status);
+
+  // How many names searchItems finds in all.
+  @Select("""
+      <script>
+      SELECT COUNT(*) FROM name_usage nu
+      WHERE nu.project_id = #{projectId}
+      """ + SEARCH_FILTER + """
       </script>
       """)
   long countMatches(@Param("projectId") int projectId, @Param("q") String q,
       @Param("rank") String rank, @Param("status") String status);
 
-  // Same filter set as searchItems/countMatches (q/rank/status), ids only and unpaged -- the
-  // selection behind a "select all matching" bulk status change (NameUsageService.bulkChangeStatus).
+  // The ids of all names searchItems finds: the selection behind a "select all matching" bulk status
+  // change (NameUsageService.bulkChangeStatus).
   @Select("""
       <script>
-      SELECT id FROM name_usage
-      WHERE project_id = #{projectId}
-      <bind name="qLike" value="@org.catalogueoflife.editor.name.SearchTerms@prefixLike(q)"/>
-      <if test="q != null">AND (scientific_name % #{q} OR scientific_name ILIKE #{qLike})</if>
-      <if test="rank != null">AND rank = #{rank}</if>
-      <if test="status != null">AND status = #{status}</if>
-      ORDER BY id
+      SELECT nu.id FROM name_usage nu
+      WHERE nu.project_id = #{projectId}
+      """ + SEARCH_FILTER + """
+      ORDER BY nu.id
       </script>
       """)
   List<Integer> searchIds(@Param("projectId") int projectId, @Param("q") String q,
@@ -210,8 +258,7 @@ public interface NameUsageMapper {
   @Delete("DELETE FROM name_usage WHERE project_id = #{projectId} AND id = #{id}")
   int delete(@Param("projectId") int projectId, @Param("id") int id);
 
-  // All usage ids in a project, in id order -- ValidationService.revalidateProject drives its
-  // per-usage revalidateUsage loop off this (see validation/ValidationService.java).
+  // All usage ids in a project, in id order.
   @Select("SELECT id FROM name_usage WHERE project_id = #{projectId} ORDER BY id")
   List<Integer> findIdsByProject(@Param("projectId") int projectId);
 
@@ -221,19 +268,6 @@ public interface NameUsageMapper {
   // names) without one accidentally changing the other's scope.
   @Select("SELECT id FROM name_usage WHERE project_id = #{projectId} ORDER BY id")
   List<Integer> findAllIds(@Param("projectId") int projectId);
-
-  // Count of OTHER usages in the project sharing the same scientificName + authorship --
-  // validation/rules/DuplicateNameRule.java's data source. `IS NOT DISTINCT FROM` is Postgres's
-  // NULL-safe equality (plain `=` is never true when either side is NULL, which would wrongly
-  // treat two authorless duplicates as non-duplicates).
-  @Select("""
-      SELECT COUNT(*) FROM name_usage
-      WHERE project_id = #{projectId} AND scientific_name = #{scientificName}
-        AND authorship IS NOT DISTINCT FROM #{authorship}
-        AND id != #{excludeId}
-      """)
-  int countDuplicates(@Param("projectId") int projectId, @Param("scientificName") String scientificName,
-      @Param("authorship") String authorship, @Param("excludeId") int excludeId);
 
   // Every usage in the project citing a given reference as its published_in -- when the reference
   // changes, these are the usages whose year_vs_reference finding may now read differently
@@ -359,22 +393,6 @@ public interface NameUsageMapper {
       """)
   UsageCounts countTabRecords(@Param("projectId") int projectId, @Param("id") int id);
 
-  // Scientific name of the nearest STRICT ancestor of rank genus (depth > 0 skips the node itself),
-  // or null if there is none -- the classification genus that GenusMismatchRule compares a usage's
-  // parsed genus token against. The depth bound is the same defensive cycle guard as TreeMapper's.
-  @Select("""
-      WITH RECURSIVE anc AS (
-        SELECT project_id, id, parent_id, rank, scientific_name, 0 AS depth
-        FROM name_usage WHERE project_id = #{projectId} AND id = #{id}
-        UNION ALL
-        SELECT n.project_id, n.id, n.parent_id, n.rank, n.scientific_name, anc.depth + 1
-        FROM name_usage n JOIN anc ON n.project_id = anc.project_id AND n.id = anc.parent_id
-        WHERE anc.depth < 10000
-      )
-      SELECT scientific_name FROM anc WHERE depth > 0 AND rank = 'genus' ORDER BY depth LIMIT 1
-      """)
-  String findAncestorGenusName(@Param("projectId") int projectId, @Param("id") int id);
-
   // The id (not name) of the nearest STRICT genus ancestor -- for an accepted name, the genus usage
   // it sits under in the tree, which its genus_id should equal (see AcceptedGenusLinkRule and the
   // "Link genera" batch's accepted-name resolution). Null when there is none. Same cycle guard.
@@ -429,111 +447,6 @@ public interface NameUsageMapper {
       ORDER BY depth DESC
       """)
   List<RankName> findClassification(@Param("projectId") int projectId, @Param("usageId") int usageId);
-
-  // The immediate parent's rank (RankVsParentRule), or null if the id has no parent.
-  @Select("""
-      SELECT p.rank FROM name_usage c JOIN name_usage p
-        ON p.project_id = c.project_id AND p.id = c.parent_id
-      WHERE c.project_id = #{projectId} AND c.id = #{id}
-      """)
-  String findParentRank(@Param("projectId") int projectId, @Param("id") int id);
-
-  // publishedInYear of the nearest STRICT genus ancestor (GenusYearAfterSpeciesRule), or null.
-  @Select("""
-      WITH RECURSIVE anc AS (
-        SELECT project_id, id, parent_id, rank, published_in_year, 0 AS depth
-        FROM name_usage WHERE project_id = #{projectId} AND id = #{id}
-        UNION ALL
-        SELECT n.project_id, n.id, n.parent_id, n.rank, n.published_in_year, anc.depth + 1
-        FROM name_usage n JOIN anc ON n.project_id = anc.project_id AND n.id = anc.parent_id
-        WHERE anc.depth < 10000
-      )
-      SELECT published_in_year FROM anc WHERE depth > 0 AND rank = 'genus' ORDER BY depth LIMIT 1
-      """)
-  Integer findAncestorGenusYear(@Param("projectId") int projectId, @Param("id") int id);
-
-  // specific_epithet of the nearest STRICT species ancestor (SpeciesEpithetMismatchRule), or null.
-  @Select("""
-      WITH RECURSIVE anc AS (
-        SELECT project_id, id, parent_id, rank, specific_epithet, 0 AS depth
-        FROM name_usage WHERE project_id = #{projectId} AND id = #{id}
-        UNION ALL
-        SELECT n.project_id, n.id, n.parent_id, n.rank, n.specific_epithet, anc.depth + 1
-        FROM name_usage n JOIN anc ON n.project_id = anc.project_id AND n.id = anc.parent_id
-        WHERE anc.depth < 10000
-      )
-      SELECT specific_epithet FROM anc WHERE depth > 0 AND rank = 'species' ORDER BY depth LIMIT 1
-      """)
-  String findAncestorSpeciesEpithet(@Param("projectId") int projectId, @Param("id") int id);
-
-  // Whether a STRICT ancestor of rank species exists (InfraspecificMissingSpeciesRule). Distinct
-  // from findAncestorSpeciesEpithet: a species ancestor with a null specific_epithet still counts
-  // here (its epithet just can't be compared), so an infraspecific name genuinely without a species
-  // parent isn't confused with one whose species parent simply lacks a parsed epithet.
-  @Select("""
-      WITH RECURSIVE anc AS (
-        SELECT project_id, id, parent_id, rank, 0 AS depth
-        FROM name_usage WHERE project_id = #{projectId} AND id = #{id}
-        UNION ALL
-        SELECT n.project_id, n.id, n.parent_id, n.rank, anc.depth + 1
-        FROM name_usage n JOIN anc ON n.project_id = anc.project_id AND n.id = anc.parent_id
-        WHERE anc.depth < 10000
-      )
-      SELECT EXISTS(SELECT 1 FROM anc WHERE depth > 0 AND rank = 'species')
-      """)
-  boolean hasSpeciesAncestor(@Param("projectId") int projectId, @Param("id") int id);
-
-  // How many of a synonym's accepted targets are NOT actually accepted (SynonymOfNonAcceptedRule).
-  @Select("""
-      SELECT COUNT(*) FROM synonym_accepted sa JOIN name_usage a
-        ON a.project_id = sa.project_id AND a.id = sa.accepted_id
-      WHERE sa.project_id = #{projectId} AND sa.synonym_id = #{synonymId} AND a.status <> 'ACCEPTED'
-      """)
-  int countNonAcceptedSynonymTargets(@Param("projectId") int projectId, @Param("synonymId") int synonymId);
-
-  // Whether this usage is a synonym whose rank differs from an accepted target's rank
-  // (SynonymRankDiffersRule, mirrors CLB SYNONYM_RANK_DIFFERS). `IS DISTINCT FROM` is NULL-safe, but
-  // both ranks are additionally required non-null so a synonym or accepted name that simply has no
-  // rank isn't reported as a rank *mismatch* (that is a different, missing-rank concern).
-  @Select("""
-      SELECT EXISTS(
-        SELECT 1 FROM synonym_accepted sa
-          JOIN name_usage syn ON syn.project_id = sa.project_id AND syn.id = sa.synonym_id
-          JOIN name_usage acc ON acc.project_id = sa.project_id AND acc.id = sa.accepted_id
-        WHERE sa.project_id = #{projectId} AND sa.synonym_id = #{id}
-          AND syn.rank IS NOT NULL AND acc.rank IS NOT NULL
-          AND syn.rank IS DISTINCT FROM acc.rank)
-      """)
-  boolean synonymRankDiffers(@Param("projectId") int projectId, @Param("id") int id);
-
-  // The child-entity types that have a duplicate row group on this usage (DuplicateChildRecordsRule,
-  // mirrors CLB DUPLICATE_DISTRIBUTIONS / _VERNACULAR_NAMES / _MEDIA / _ESTIMATES /
-  // _TAXON_PROPERTIES). Each arm returns its type name only when a natural-key group on that child
-  // table has count > 1 for the usage; the coalesce()s make NULLs group together so two all-empty
-  // rows still count as duplicates. `SELECT '...' WHERE EXISTS(...)` yields either one row or none,
-  // so the result is the 0-5 duplicated types.
-  @Select("""
-      SELECT 'distribution' AS t WHERE EXISTS(
-          SELECT 1 FROM distribution WHERE project_id = #{projectId} AND usage_id = #{id}
-          GROUP BY coalesce(area_id,''), coalesce(gazetteer,''), coalesce(area,'') HAVING count(*) > 1)
-      UNION ALL
-      SELECT 'vernacular' WHERE EXISTS(
-          SELECT 1 FROM vernacular WHERE project_id = #{projectId} AND usage_id = #{id}
-          GROUP BY coalesce(name,''), coalesce(language,'') HAVING count(*) > 1)
-      UNION ALL
-      SELECT 'media' WHERE EXISTS(
-          SELECT 1 FROM media WHERE project_id = #{projectId} AND usage_id = #{id}
-          GROUP BY coalesce(url,'') HAVING count(*) > 1)
-      UNION ALL
-      SELECT 'estimate' WHERE EXISTS(
-          SELECT 1 FROM estimate WHERE project_id = #{projectId} AND usage_id = #{id}
-          GROUP BY coalesce(estimate,-1), coalesce(type,'') HAVING count(*) > 1)
-      UNION ALL
-      SELECT 'property' WHERE EXISTS(
-          SELECT 1 FROM property WHERE project_id = #{projectId} AND usage_id = #{id}
-          GROUP BY coalesce(property,''), coalesce(value,'') HAVING count(*) > 1)
-      """)
-  List<String> duplicateChildTypes(@Param("projectId") int projectId, @Param("id") int id);
 
   // Bulk reparent every direct child of oldParentId onto newParentId (which may be null = root).
   // Used by demote: a server-orchestrated move of a whole child set under the project advisory lock,

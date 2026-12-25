@@ -386,6 +386,19 @@ class NameUsageApiIT extends AbstractPostgresIT {
     mvc.perform(get("/api/projects/" + pid + "/usages").param("q", "%"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.total").value(0));
+    // so does the start of an epithet, however long the genus; one or two letters mean a prefix only.
+    mvc.perform(get("/api/projects/" + pid + "/usages").param("q", "alp"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.total").value(1))
+        .andExpect(jsonPath("$.items[0].scientificName").value("Abies alpina"));
+    mvc.perform(get("/api/projects/" + pid + "/usages").param("q", "al"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.total").value(0));
+    mvc.perform(get("/api/projects/" + pid + "/usages").param("q", "ab").param("limit", "1"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].scientificName").value("Abies"))
+        .andExpect(jsonPath("$.total").value(4));
 
     // q + rank + status combined with AND: rank=species/status=accepted alone are exact filters
     // that already narrow to exactly {Abies alba, Abies alpina} regardless of q, so adding

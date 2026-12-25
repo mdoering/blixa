@@ -308,6 +308,7 @@ export interface IssueSummary {
   total: number;
   byStatus: Record<string, number>;
   bySeverity: Record<string, number>;
+  running?: boolean; // the whole project is being revalidated right now
 }
 
 // Mirrors backend Change (audit log row). `diff` is a raw JSON string. The objective this change

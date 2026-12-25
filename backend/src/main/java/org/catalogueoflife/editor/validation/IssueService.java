@@ -4,6 +4,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.catalogueoflife.editor.name.Pagination;
 import org.catalogueoflife.editor.project.ProjectService;
 import org.catalogueoflife.editor.project.Role;
@@ -27,11 +30,17 @@ public class IssueService {
   private final IssueMapper issues;
   private final ProjectService projects;
   private final ValidationService validationService;
+  private final ProjectRevalidation projectRevalidation;
 
-  public IssueService(IssueMapper issues, ProjectService projects, ValidationService validationService) {
+  // How long a request waits for the validation of a project before it answers that it goes on.
+  private static final long WAIT_SECONDS = 15;
+
+  public IssueService(IssueMapper issues, ProjectService projects, ValidationService validationService,
+      ProjectRevalidation projectRevalidation) {
     this.issues = issues;
     this.projects = projects;
     this.validationService = validationService;
+    this.projectRevalidation = projectRevalidation;
   }
 
   public List<IssueResponse> list(int actorId, int projectId, String status, String severity,
@@ -66,37 +75,39 @@ public class IssueService {
     return issues.findById(projectId, issueId);
   }
 
-  // Owner/editor triggers a full project recompute (ValidationService.revalidateProject, Task 1)
-  // and gets back the resulting problems-view summary -- the same shape GET /issues/summary
-  // returns, so a caller can show "N errors, M warnings" right after a manual revalidate.
-  // Deliberately NOT @Transactional: ValidationService.revalidateProject calls revalidateUsage
-  // through the Spring proxy per usage so each gets its OWN transaction (see that method's
-  // javadoc) -- wrapping this method in a transaction would defeat that by making it all one
-  // outer transaction again, holding every usage's advisory lock until the very end.
+  // Owner/editor triggers a full project recompute and gets back the resulting summary, the same one
+  // GET /issues/summary returns. It runs in the background: a large project isn't done when this
+  // answers, which the summary then says (`running`).
   public IssueSummaryResponse revalidateProject(int actorId, int projectId) {
     requireOwnerOrEditor(projects.requireRole(actorId, projectId));
-    validationService.revalidateProject(projectId);
+    try {
+      projectRevalidation.start(projectId).get(WAIT_SECONDS, TimeUnit.SECONDS);
+    } catch (TimeoutException e) {
+      // still running
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } catch (ExecutionException e) {
+      throw new IllegalStateException("validating project " + projectId + " failed", e.getCause());
+    }
     return buildSummary(projectId);
   }
 
   // Owner/editor recomputes just the subtree rooted at usageId (ValidationService.revalidateSubtree)
   // and gets back a summary scoped to that subtree -- the manual "Revalidate this group" action.
-  // Not @Transactional for the same reason as revalidateProject (per-usage transactions via the
-  // `self` proxy inside ValidationService).
+  // Not @Transactional: the validation commits chunk by chunk.
   public IssueSummaryResponse revalidateSubtree(int actorId, int projectId, int usageId) {
     requireOwnerOrEditor(projects.requireRole(actorId, projectId));
     List<Integer> ids = validationService.revalidateSubtree(projectId, usageId);
-    if (ids.isEmpty()) {
-      return summarize(List.of()); // absent/deleted root -> empty, avoids an empty IN () query
-    }
-    return summarize(issues.countByStatusSeverityForEntities(projectId, ids));
+    return summarize(issues.countByStatusSeverityForEntities(projectId, ids), false);
   }
 
   private IssueSummaryResponse buildSummary(int projectId) {
-    return summarize(issues.countByStatusSeverity(projectId));
+    boolean running = projectRevalidation.isRunning(projectId); // before counting, not to miss the end
+    return summarize(issues.countByStatusSeverity(projectId), running);
   }
 
-  private static IssueSummaryResponse summarize(List<IssueMapper.StatusSeverityCount> rows) {
+  private static IssueSummaryResponse summarize(List<IssueMapper.StatusSeverityCount> rows,
+      boolean running) {
     Map<String, Long> byStatus = new LinkedHashMap<>();
     Map<String, Long> bySeverity = new LinkedHashMap<>();
     long total = 0;
@@ -105,7 +116,7 @@ public class IssueService {
       bySeverity.merge(row.severity().toLowerCase(Locale.ROOT), row.count(), Long::sum);
       total += row.count();
     }
-    return new IssueSummaryResponse(total, byStatus, bySeverity);
+    return new IssueSummaryResponse(total, byStatus, bySeverity, running);
   }
 
   private static void requireEditorOrAbove(String role) {

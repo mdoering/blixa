@@ -69,6 +69,34 @@ test('accepting an issue POSTs the review action', async () => {
   await waitFor(() => expect(reviewed).toEqual({ action: 'accept' }));
 });
 
+test('a long revalidation is followed until it ends', async () => {
+  mockProject();
+  let summaries = 0;
+  let lists = 0;
+  const counts = { total: 2, byStatus: { open: 2 }, bySeverity: { warning: 2 } };
+  server.use(
+    http.post('/api/projects/3/revalidate', () => HttpResponse.json({ ...counts, running: true })),
+    http.get('/api/projects/3/issues/summary', () => {
+      summaries += 1;
+      return HttpResponse.json(summaries === 1 ? counts : { ...counts, total: 7, running: false });
+    }),
+    http.get('/api/projects/3/issues', () => {
+      lists += 1;
+      return HttpResponse.json([]);
+    }),
+  );
+  renderPage();
+  await userEvent.click(await screen.findByRole('button', { name: 'Revalidate' }));
+  expect(await screen.findByText(/goes on in the background/)).toBeInTheDocument();
+  const button = screen.getByRole('button', { name: 'Revalidate' });
+  expect(button).toHaveAttribute('data-loading', 'true');
+  const before = lists;
+  await waitFor(() => expect(button).not.toHaveAttribute('data-loading'), { timeout: 10_000 });
+  expect(screen.getByText(/total 7/)).toBeInTheDocument();
+  await waitFor(() => expect(lists).toBeGreaterThan(before));
+  expect(screen.getByText('Revalidated')).toBeInTheDocument();
+}, 15_000);
+
 test('a viewer sees no Revalidate button or review menu', async () => {
   mockProject('viewer');
   renderPage();

@@ -34,7 +34,8 @@ export function reviewIssue(pid: number, id: number, action: string): Promise<Is
   return api<Issue>(`/api/projects/${pid}/issues/${id}/review`, { method: 'POST', json: { action } });
 }
 
-// On-demand full-project recompute; returns the fresh summary.
+// On-demand full-project recompute; returns the fresh summary. On a large project it goes on in the
+// background after this has returned (`running`).
 export function revalidate(pid: number): Promise<IssueSummary> {
   return api<IssueSummary>(`/api/projects/${pid}/revalidate`, { method: 'POST' });
 }

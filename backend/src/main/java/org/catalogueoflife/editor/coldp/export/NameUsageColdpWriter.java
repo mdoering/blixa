@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 import life.catalogue.coldp.ColdpTerm;
+import org.apache.ibatis.cursor.Cursor;
 import org.catalogueoflife.editor.coldp.io.ColdpTsv;
 import org.catalogueoflife.editor.name.NameUsage;
 import org.catalogueoflife.editor.name.NameUsageMapper;
@@ -41,19 +42,22 @@ public class NameUsageColdpWriter {
     String code = nomCode == null ? null : nomCode.name().toLowerCase(Locale.ROOT);
     Map<Integer, List<Integer>> acceptedBySynonym = groupLinks(synonymAccepted.findAllLinks(projectId));
 
-    List<Map<ColdpTerm, String>> rows = new ArrayList<>();
-    for (NameUsage u : usages.findAllByProject(projectId)) {
-      // Taxa -- accepted AND unassessed ("provisionally accepted") -- are self-parented rows
-      // carrying their parentID + taxon_info; coldpStatus() emits the right ColDP status for each.
-      // Only synonyms/misapplied names produce accepted-linked synonym rows.
-      if (u.getStatus().isTaxon()) {
-        rows.add(taxonRow(u, code));
-      } else {
-        rows.addAll(synonymRows(u, code, acceptedBySynonym.getOrDefault(u.getId(), List.of())));
+    int rows = 0;
+    try (ColdpTsv.RowWriter writer = new ColdpTsv.RowWriter(dir, ColdpTerm.NameUsage);
+        Cursor<NameUsage> all = usages.streamByProject(projectId)) {
+      for (NameUsage u : all) {
+        // Taxa -- accepted AND unassessed ("provisionally accepted") -- are self-parented rows
+        // carrying their parentID + taxon_info; coldpStatus() emits the right ColDP status for each.
+        // Only synonyms/misapplied names produce accepted-linked synonym rows.
+        List<Map<ColdpTerm, String>> own = u.getStatus().isTaxon() ? List.of(taxonRow(u, code))
+            : synonymRows(u, code, acceptedBySynonym.getOrDefault(u.getId(), List.of()));
+        for (Map<ColdpTerm, String> row : own) {
+          writer.write(row);
+          rows++;
+        }
       }
     }
-    ColdpTsv.writeFile(dir, ColdpTerm.NameUsage, rows);
-    return rows.size();
+    return rows;
   }
 
   // findAllLinks is already ordered by synonym_id, accepted_id -- grouping preserves that ascending

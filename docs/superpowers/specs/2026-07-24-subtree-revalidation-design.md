@@ -2,6 +2,14 @@
 
 *2026-07-24*
 
+> **Update 2026-12-25.** Validation now works on sets of names. `ValidationService.revalidateUsages`
+> takes the names in chunks of 500, loads what the rules need for a whole chunk (`RuleContextLoader`) and
+> stores the findings in one transaction per chunk. `revalidateUsage`, `revalidateSubtree` and
+> `revalidateProject` all go through it. One advisory lock per project (`IssueMapper.lockValidation`)
+> replaces `lockUsage`. The whole-project endpoint waits up to 15 seconds and then answers with
+> `running: true` while the work goes on in the background (`ProjectRevalidation`). The triggers below
+> are unchanged; where the text speaks of one transaction per usage, read one per chunk.
+
 ## Problem
 
 Validation is triggered at only two granularities today:

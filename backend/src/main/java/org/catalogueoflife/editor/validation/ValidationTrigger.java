@@ -91,17 +91,12 @@ public class ValidationTrigger {
   }
 
   // The try/catch is load-bearing: there is no caller left to propagate an exception to, the write
-  // it reacts to is already committed ("a rule exception is logged, never propagated to the user"),
-  // and it sits INSIDE the loop so one failing usage doesn't cost the rest of the batch its
-  // revalidation.
+  // it reacts to is already committed ("a rule exception is logged, never propagated to the user").
   private void revalidate(int projectId, Set<Integer> usageIds) {
-    for (int usageId : usageIds) {
-      try {
-        validationService.revalidateUsage(projectId, usageId);
-      } catch (Exception e) {
-        log.warn("auto-revalidate failed for project {} usage {}: {}", projectId, usageId,
-            e.getMessage(), e);
-      }
+    try {
+      validationService.revalidateUsages(projectId, usageIds);
+    } catch (Exception e) {
+      log.warn("auto-revalidate failed for project {}: {}", projectId, e.getMessage(), e);
     }
   }
 

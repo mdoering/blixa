@@ -1,6 +1,7 @@
 package org.catalogueoflife.editor.name.homotypy;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
@@ -541,7 +542,8 @@ class NameRelationCleanupApiIT extends AbstractPostgresIT {
     for (long[] p : pairs) {
       assertThat(hasPair(result, p[0], p[1])).isTrue();
     }
-    verify(usageMapper, times(1)).findAllByProject((int) pid);
+    verify(usageMapper, times(1)).findMap(eq((int) pid), any());
+    verify(usageMapper, never()).findAllByProject((int) pid);
     verify(usageMapper, never()).findByIdInProject(eq((int) pid), anyInt());
     verify(relationMapper, times(1)).findByProject((int) pid);
     verify(relationMapper, never()).findByUsage(eq((int) pid), anyInt());

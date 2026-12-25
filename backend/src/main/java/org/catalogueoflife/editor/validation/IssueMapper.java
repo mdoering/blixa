@@ -18,16 +18,14 @@ import org.catalogueoflife.editor.validation.dto.IssueResponse;
 @Mapper
 public interface IssueMapper {
 
-  // Serializes concurrent ValidationService.revalidateUsage runs for the SAME (project, usage) --
-  // now that Task 3 wires an async auto-revalidate trigger off every write, an on-demand/manual
-  // revalidate for a usage can otherwise race the auto-trigger firing for that same usage: both see
-  // "no existing issue for this rule" and both try to INSERT, tripping the (project_id, entity_type,
-  // entity_id, rule) UNIQUE constraint (see V7__issue.sql / ValidationReconcileIT). The lock is
-  // scoped to the current transaction (pg_advisory_xact_lock auto-releases at commit/rollback), same
-  // pattern as TreeMapper.lockProject; the second caller blocks until the first commits, then simply
-  // sees the already-reconciled rows and updates instead of inserting.
-  @Select("SELECT pg_advisory_xact_lock(#{projectId}, #{usageId}) IS NOT NULL")
-  boolean lockUsage(@Param("projectId") int projectId, @Param("usageId") int usageId);
+  String NAME_USAGE = "name_usage";
+
+  // One validation at a time in a project, until the end of the transaction: two of the same name would
+  // otherwise both find an issue missing and both add it. Also taken by whoever deletes names, before
+  // deleting their issues: a validation under way could otherwise add an issue to a name just deleted.
+  // (The 0 tells the lock from TreeMapper.lockProject's.)
+  @Select("SELECT pg_advisory_xact_lock(#{projectId}, 0) IS NOT NULL")
+  boolean lockValidation(@Param("projectId") int projectId);
 
   @Insert("""
       INSERT INTO issue (project_id, entity_type, entity_id, rule, severity, message, context)
@@ -36,8 +34,32 @@ public interface IssueMapper {
   @Options(useGeneratedKeys = true, keyProperty = "id")
   void insert(Issue issue);
 
-  // Every issue for one entity, regardless of status -- ValidationService.revalidateUsage
-  // reconciles against ALL of them (even a DONE/REJECTED one can transition again).
+  // Issues of names as one array per column, which makes one statement of many of them.
+  record Columns(List<Integer> ids, List<Integer> entityIds, List<String> rules, List<String> severities,
+      List<String> messages, List<String> contexts) {
+    static Columns of(List<Issue> issues) {
+      return new Columns(issues.stream().map(Issue::getId).toList(),
+          issues.stream().map(Issue::getEntityId).toList(), issues.stream().map(Issue::getRule).toList(),
+          issues.stream().map(Issue::getSeverity).toList(),
+          issues.stream().map(Issue::getMessage).toList(),
+          issues.stream().map(Issue::getContext).toList());
+    }
+  }
+
+  @Insert("""
+      INSERT INTO issue (project_id, entity_type, entity_id, rule, severity, message, context)
+      SELECT #{projectId}, 'name_usage', v.entity_id, v.rule, v.severity, v.message, v.context::jsonb
+      FROM unnest(
+        #{c.entityIds,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler}::int[],
+        #{c.rules,typeHandler=org.catalogueoflife.editor.name.StringArrayTypeHandler}::text[],
+        #{c.severities,typeHandler=org.catalogueoflife.editor.name.StringArrayTypeHandler}::text[],
+        #{c.messages,typeHandler=org.catalogueoflife.editor.name.StringArrayTypeHandler}::text[],
+        #{c.contexts,typeHandler=org.catalogueoflife.editor.name.StringArrayTypeHandler}::text[]
+      ) AS v(entity_id, rule, severity, message, context)
+      """)
+  int insertAll(@Param("projectId") int projectId, @Param("c") Columns columns);
+
+  // Every issue of one entity, whatever its status.
   @Select("""
       SELECT * FROM issue
       WHERE project_id = #{projectId} AND entity_type = #{entityType} AND entity_id = #{entityId}
@@ -45,36 +67,55 @@ public interface IssueMapper {
   List<Issue> findByEntity(@Param("projectId") int projectId, @Param("entityType") String entityType,
       @Param("entityId") int entityId);
 
-  // Refreshes a still-firing rule's finding WITHOUT touching status/reviewer: an OPEN issue stays
-  // OPEN, and an ACCEPTED/REJECTED reviewer decision survives the recompute (Global Constraint:
-  // "reviewer decisions survive recompute").
-  @Update("""
-      UPDATE issue
-      SET severity = #{severity}, message = #{message}, context = #{context}::jsonb, updated_at = now()
-      WHERE id = #{id}
+  // Every issue of the given names, whatever its status: a DONE or REJECTED one can change again, too.
+  @Select("""
+      SELECT * FROM issue
+      WHERE project_id = #{projectId} AND entity_type = 'name_usage'
+        AND entity_id = ANY(#{ids,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler})
       """)
-  int updateFinding(@Param("id") int id, @Param("severity") String severity,
-      @Param("message") String message, @Param("context") String context);
+  List<Issue> findByUsages(@Param("projectId") int projectId, @Param("ids") List<Integer> ids);
 
-  // A DONE issue (previously ACCEPTED, then cleared) whose rule fires again is a regression: back
-  // to OPEN, clearing the stale reviewer/reviewedAt from the old, now-superseded review.
+  // Updates issues found again to what was found now, if that differs. The decision of a reviewer
+  // (ACCEPTED, REJECTED) survives that. A DONE issue is open again, without its former reviewer.
   @Update("""
-      UPDATE issue
-      SET severity = #{severity}, message = #{message}, context = #{context}::jsonb,
-          status = 'OPEN', reviewer_id = NULL, reviewed_at = NULL, updated_at = now()
-      WHERE id = #{id}
+      UPDATE issue i
+      SET severity = v.severity, message = v.message, context = v.context::jsonb, updated_at = now(),
+          reviewer_id = CASE WHEN i.status = 'DONE' THEN NULL ELSE i.reviewer_id END,
+          reviewed_at = CASE WHEN i.status = 'DONE' THEN NULL ELSE i.reviewed_at END,
+          status = CASE WHEN i.status = 'DONE' THEN 'OPEN' ELSE i.status END
+      FROM unnest(
+        #{c.ids,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler}::int[],
+        #{c.severities,typeHandler=org.catalogueoflife.editor.name.StringArrayTypeHandler}::text[],
+        #{c.messages,typeHandler=org.catalogueoflife.editor.name.StringArrayTypeHandler}::text[],
+        #{c.contexts,typeHandler=org.catalogueoflife.editor.name.StringArrayTypeHandler}::text[]
+      ) AS v(id, severity, message, context)
+      WHERE i.id = v.id
+        AND (i.status = 'DONE' OR i.severity <> v.severity OR i.message <> v.message
+             OR i.context IS DISTINCT FROM v.context::jsonb)
       """)
-  int reopen(@Param("id") int id, @Param("severity") String severity,
-      @Param("message") String message, @Param("context") String context);
+  int updateFindings(@Param("c") Columns columns);
 
   // An ACCEPTED issue whose finding cleared: the work is done, but the row is kept (not deleted)
   // as a completed-work record.
-  @Update("UPDATE issue SET status = 'DONE', updated_at = now() WHERE id = #{id}")
-  int markDone(@Param("id") int id);
+  @Update("""
+      UPDATE issue SET status = 'DONE', updated_at = now()
+      WHERE id = ANY(#{ids,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler})
+      """)
+  int markDone(@Param("ids") List<Integer> ids);
 
-  // An OPEN or REJECTED issue whose finding cleared simply disappears.
-  @Delete("DELETE FROM issue WHERE id = #{id}")
-  int deleteById(@Param("id") int id);
+  @Delete("""
+      DELETE FROM issue
+      WHERE id = ANY(#{ids,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler})
+      """)
+  int deleteByIds(@Param("ids") List<Integer> ids);
+
+  // Issues of names that no longer exist. Nothing leaves any behind now, but it did.
+  @Delete("""
+      DELETE FROM issue i
+      WHERE i.project_id = #{projectId} AND i.entity_type = 'name_usage'
+        AND NOT EXISTS (SELECT 1 FROM name_usage n WHERE n.project_id = i.project_id AND n.id = i.entity_id)
+      """)
+  int deleteOrphans(@Param("projectId") int projectId);
 
   // issue.entity_id is polymorphic (no cascade FK to name_usage/reference), so nothing at the DB
   // level cleans up an entity's issues when it's deleted -- without this, GET /issues would show
@@ -118,6 +159,10 @@ public interface IssueMapper {
   // revalidate). All below LOWER() severity/status: the API speaks lowercase (Role.dbValue()/
   // TaskStatus.apiValue()'s convention), the column stores the enum's upper-case name().
 
+  // Spelled as in the indexes of V17, which only serve this very expression.
+  String SEVERITY_ORDER =
+      "(CASE i.severity WHEN 'ERROR' THEN 0 WHEN 'WARNING' THEN 1 WHEN 'INFO' THEN 2 ELSE 3 END)";
+
   // Every issue for a project, optionally narrowed by status/severity/entityType/entityId (each
   // null -> unfiltered, per IssueService's normalize-or-null filter parsing); joins app_user for
   // the reviewer's username (null until reviewed). Ordered by severity criticality (ERROR first)
@@ -135,11 +180,13 @@ public interface IssueMapper {
       LEFT JOIN app_user u ON u.id = i.reviewer_id
       WHERE i.project_id = #{projectId}
       <if test="status != null">AND i.status = #{status}</if>
-      <if test="severity != null">AND i.severity = #{severity}</if>
+      <if test="severity != null">AND i.severity = #{severity}
+        AND """ + SEVERITY_ORDER + """
+       = CASE #{severity} WHEN 'ERROR' THEN 0 WHEN 'WARNING' THEN 1 WHEN 'INFO' THEN 2 ELSE 3 END</if>
       <if test="entityType != null">AND i.entity_type = #{entityType}</if>
       <if test="entityId != null">AND i.entity_id = #{entityId}</if>
-      ORDER BY CASE i.severity WHEN 'ERROR' THEN 0 WHEN 'WARNING' THEN 1 WHEN 'INFO' THEN 2 ELSE 3 END,
-               i.created_at DESC
+      ORDER BY """ + SEVERITY_ORDER + """
+      , i.created_at DESC, i.id DESC
       LIMIT #{limit} OFFSET #{offset}
       </script>
       """)
@@ -174,17 +221,13 @@ public interface IssueMapper {
 
   // Same aggregation as countByStatusSeverity, but scoped to a set of name_usage ids -- the
   // subtree-scoped summary IssueService returns after a POST /usages/{id}/revalidate, so the caller
-  // can show "N errors, M warnings in this group" rather than project-wide totals. The caller must
-  // not pass an empty id list (an empty IN () is invalid SQL); IssueService short-circuits to an
-  // empty summary in that case.
+  // can show "N errors, M warnings in this group" rather than project-wide totals.
   @Select("""
-      <script>
       SELECT status AS status, severity AS severity, COUNT(*) AS count
       FROM issue
       WHERE project_id = #{projectId} AND entity_type = 'name_usage'
-        AND entity_id IN <foreach collection='ids' item='i' open='(' separator=',' close=')'>#{i}</foreach>
+        AND entity_id = ANY(#{ids,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler})
       GROUP BY status, severity
-      </script>
       """)
   List<StatusSeverityCount> countByStatusSeverityForEntities(@Param("projectId") int projectId,
       @Param("ids") List<Integer> ids);
@@ -213,8 +256,7 @@ public interface IssueMapper {
   // The entity's existing flag(s) (normally 0 or 1) for ONE scope's three rule keys --
   // ColMatchJobService.reconcileScopeFlag reconciles against these instead of an unconditional
   // delete+reinsert, so a still-firing flag (e.g. a recurring <scope>_id_missing) can be PRESERVED
-  // with its reviewer status intact rather than being dropped and reborn OPEN, mirroring
-  // ValidationService.revalidateUsage's status-preserving reconcile. The three rule strings are
+  // with its reviewer status intact rather than being dropped and reborn OPEN, as ValidationService does. The three rule strings are
   // passed explicitly (added/updated/missing, one call per scope) rather than built from a dynamic
   // IN-list: this is a plain annotation mapper, not a <script> mapper, and three fixed params keep
   // it that way. Same auto-map style as findByEntity above (plain SELECT *, no LOWER()/alias dance

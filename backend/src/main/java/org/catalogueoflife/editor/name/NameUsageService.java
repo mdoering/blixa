@@ -1,5 +1,7 @@
 package org.catalogueoflife.editor.name;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -35,6 +37,7 @@ import org.catalogueoflife.editor.name.dto.UpdateNameUsageRequest;
 import org.catalogueoflife.editor.name.dto.UsagePage;
 import org.catalogueoflife.editor.parse.NameParserService;
 import org.gbif.nameparser.api.Rank;
+import org.catalogueoflife.editor.name.export.TableExport;
 import org.catalogueoflife.editor.project.Project;
 import org.catalogueoflife.editor.project.ProjectMapper;
 import org.catalogueoflife.editor.project.ProjectService;
@@ -77,6 +80,7 @@ public class NameUsageService {
   private final ReferenceService referenceService;
   private final WebPageClient webPageClient;
   private final LockMapper locks;
+  private final TableExport tableExport;
 
   // Self-reference through the Spring proxy so createAndLinkWebReference's @Transactional actually
   // applies when called from addWebReference below -- see ExportRunService/ColMatchJobService's
@@ -92,7 +96,7 @@ public class NameUsageService {
       AuditService audit, ObjectMapper objectMapper, ApplicationEventPublisher events, IssueMapper issues,
       TaxonInfoMapper taxonInfo, ChildRecords childRecords,
       ReferenceLinks referenceLinks, UsageLinks usageLinks, ReferenceService referenceService, WebPageClient webPageClient,
-      LockMapper locks) {
+      LockMapper locks, TableExport tableExport) {
     this.usages = usages;
     this.synonymAccepted = synonymAccepted;
     this.idSeq = idSeq;
@@ -111,6 +115,7 @@ public class NameUsageService {
     this.referenceService = referenceService;
     this.webPageClient = webPageClient;
     this.locks = locks;
+    this.tableExport = tableExport;
   }
 
   // Unified list/search backing GET /usages: q/rank/status are each optional and ANDed together
@@ -132,31 +137,22 @@ public class NameUsageService {
         .searchItems(projectId, qFilter, rankFilter, statusFilter, clampedLimit, clampedOffset).stream()
         .map(this::toListResponse)
         .toList();
-    long total = usages.countMatches(projectId, qFilter, rankFilter, statusFilter);
+    // A page that isn't full tells the total itself.
+    long total = clampedOffset == 0 && items.size() < clampedLimit ? items.size()
+        : usages.countMatches(projectId, qFilter, rankFilter, statusFilter);
     return new UsagePage(items, total);
   }
 
   private static final org.slf4j.Logger log =
       org.slf4j.LoggerFactory.getLogger(NameUsageService.class);
 
-  // Runaway guard for the unpaginated TSV export below -- the per-project result set is bounded, but
-  // never stream an unbounded query; if the cap is ever hit it is logged, not silently truncated.
-  private static final int EXPORT_CAP = 100_000;
-
-  // Export variant of searchPage: same q/rank/status filters, but no pagination -- returns every
-  // matching row as raw models for the TSV download (see NameUsageController#exportTsv / SearchTsv).
-  public List<NameUsage> exportRows(int userId, int projectId, String q, String rank, String status) {
+  // Export variant of searchPage: same q/rank/status filters, but every match, as a temporary TSV file
+  // for the caller to send and delete (see NameUsageController#exportTsv).
+  public Path exportTsv(int userId, int projectId, String q, String rank, String status)
+      throws IOException {
     projects.requireRole(userId, projectId);
-    String qFilter = (q == null || q.isBlank()) ? null : q;
-    String rankFilter = normalizeRankFilter(rank);
-    String statusFilter = normalizeStatusFilter(status);
-    List<NameUsage> rows =
-        usages.searchItems(projectId, qFilter, rankFilter, statusFilter, EXPORT_CAP, 0);
-    if (rows.size() == EXPORT_CAP) {
-      log.warn("Name TSV export for project {} hit the {}-row cap; output may be truncated",
-          projectId, EXPORT_CAP);
-    }
-    return rows;
+    return tableExport.usages(projectId, (q == null || q.isBlank()) ? null : q,
+        normalizeRankFilter(rank), normalizeStatusFilter(status));
   }
 
   // Blank/null -> no filter; otherwise the name-parser Rank matching the (case/space/hyphen
@@ -816,6 +812,7 @@ public class NameUsageService {
     usages.deleteByIds(projectId, ids);
     // entity_id is polymorphic (no cascade FK to name_usage): clean up issues/locks for every removed
     // usage now, or they'd reference nonexistent entities forever.
+    issues.lockValidation(projectId);
     issues.deleteByEntities(projectId, ENTITY, ids);
     locks.deleteByEntities(projectId, ENTITY, ids);
     events.publishEvent(new BulkValidationEvent(projectId, List.copyOf(revalidate)));

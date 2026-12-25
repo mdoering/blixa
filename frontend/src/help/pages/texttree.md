@@ -160,6 +160,6 @@ Felidae Fischer de Waldheim, 1817 [family]
       †Smilodon fatalis (Leidy, 1868) [species]
 ```
 
-The autonym *Panthera tigris tigris* has no authorship on purpose. An autonym takes the species'
-author, and giving it its own author triggers the `superfluous_authorship` warning (see
-[Validation rules](/help/validation-rules)).
+*Panthera tigris tigris* is given without an authorship here, but could have one: a nominotypical
+subspecies has the author and year of its species. In botany, an autonym has none (see
+[Autonym](/help/glossary#autonym)).

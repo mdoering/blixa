@@ -53,19 +53,13 @@ public class ConsolidationService {
   public List<ConflictCluster> scan(int userId, int projectId, int rootId) {
     Project project = projects.requireVisible(userId, projectId);
 
-    // Bulk-load every usage in the project once (same full-row projection as findByIdInProject)
-    // and index it by id and by parent_id -> children, replacing the old per-id findByIdInProject/
-    // findSubtreeIds/findSynonymsOf loops with in-memory lookups.
-    Map<Integer, NameUsage> byId = new HashMap<>();
-    Map<Integer, List<Integer>> childrenByParent = new HashMap<>();
-    for (NameUsage u : usages.findAllByProject(projectId)) {
-      byId.put(u.getId(), u);
-      if (u.getParentId() != null) {
-        childrenByParent.computeIfAbsent(u.getParentId(), k -> new ArrayList<>()).add(u.getId());
-      }
-    }
-    if (!byId.containsKey(rootId)) {
+    if (usages.findByIdInProject(projectId, rootId) == null) {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "name usage not found");
+    }
+    // The shape of the whole tree, but only ids: the names themselves are loaded for the subtree alone.
+    Map<Integer, List<Integer>> childrenByParent = new HashMap<>();
+    for (NameUsageMapper.ParentLink l : usages.findParentLinks(projectId)) {
+      childrenByParent.computeIfAbsent(l.parentId(), k -> new ArrayList<>()).add(l.id());
     }
 
     // Bulk-load every synonym_accepted link once and index both directions, replacing the old
@@ -86,6 +80,7 @@ public class ConsolidationService {
       candidateIds.add(id);
       candidateIds.addAll(synonymsByAccepted.getOrDefault(id, List.of()));
     }
+    Map<Integer, NameUsage> byId = usages.findMap(projectId, candidateIds);
     List<NameUsage> candidates = new ArrayList<>();
     for (Integer id : candidateIds) {
       NameUsage u = byId.get(id);
@@ -97,8 +92,7 @@ public class ConsolidationService {
       candidates.add(u);
     }
 
-    // Cluster-member resolution below only ever looks up ids drawn from `candidates`, so index
-    // those (not the full project) -- matches the old candidates-only byId exactly.
+    // Cluster-member resolution below only ever looks up ids drawn from `candidates`.
     Map<Integer, NameUsage> candidateById = new HashMap<>();
     candidates.forEach(u -> candidateById.put(u.getId(), u));
 
@@ -151,6 +145,8 @@ public class ConsolidationService {
       // outside the subtree). Record each candidate's combination year for the tie-break.
       List<AcceptedCandidate> accepted = new ArrayList<>();
       Map<Integer, Integer> yearByAccepted = new HashMap<>();
+      List<Integer> outside = distinctAccepted.stream().filter(id -> !byId.containsKey(id)).toList();
+      byId.putAll(usages.findMap(projectId, outside));
       for (Integer aid : distinctAccepted) {
         NameUsage a = byId.get(aid);
         if (a == null) continue;

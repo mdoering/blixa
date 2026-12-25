@@ -19,9 +19,12 @@ genus. Blixa keeps authorship in its own **Authorship** field. See
 
 ## Autonym
 
-An infraspecific name that repeats the species epithet, for example *Panthera leo leo*. An autonym
-has no authorship of its own: it takes the species' author. Blixa flags one with an authorship as
-`superfluous_authorship` (see [Validation rules](/help/validation-rules)).
+In botany, an infraspecific name that repeats the species epithet, for example *Poa annua* var.
+*annua*. An autonym has no authorship of its own. In a project with the botanical code, Blixa flags
+one with an authorship as `superfluous_authorship` (see [Validation rules](/help/validation-rules)).
+
+The zoological counterpart, a nominotypical subspecies such as *Panthera leo leo*, does have an
+author and year: those of the species.
 
 ## Basionym
 

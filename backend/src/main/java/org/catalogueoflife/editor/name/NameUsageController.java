@@ -54,7 +54,7 @@ public class NameUsageController {
     return service.searchPage(uid, pid, q, rank, status, limit, offset);
   }
 
-  // Streams ALL name usages matching the current q/rank/status filters (no pagination) as a TSV
+  // Sends ALL name usages matching the current q/rank/status filters (no pagination) as a TSV
   // attachment -- the "Download TSV" action on the Names search page. Any project member (read).
   @GetMapping("/export.tsv")
   public void exportTsv(@PathVariable int pid,
@@ -63,11 +63,8 @@ public class NameUsageController {
       @RequestParam(required = false) String status,
       HttpServletResponse response) throws IOException {
     int uid = currentUser.require().getId();
-    List<NameUsage> rows = service.exportRows(uid, pid, q, rank, status);
-    response.setContentType("text/tab-separated-values;charset=UTF-8");
-    response.setHeader("Content-Disposition",
-        "attachment; filename=\"project-" + pid + "-names.tsv\"");
-    SearchTsv.writeUsages(response.getOutputStream(), rows);
+    SearchTsv.send(service.exportTsv(uid, pid, q, rank, status), "project-" + pid + "-names.tsv",
+        response);
   }
 
   @PostMapping

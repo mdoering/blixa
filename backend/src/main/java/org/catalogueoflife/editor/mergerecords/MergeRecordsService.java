@@ -174,6 +174,7 @@ public class MergeRecordsService {
       // entity_id is polymorphic (no cascade FK to name_usage): clean up d's own issue rows now,
       // or they'd reference a nonexistent entity forever (see validation/IssueMapper.deleteByEntity,
       // mirrors NameUsageService.delete's single-usage cleanup).
+      issues.lockValidation(projectId);
       issues.deleteByEntity(projectId, "name_usage", d);
       locks.deleteByEntity(projectId, "name_usage", d); // release any advisory lock on the merged duplicate
       usages.delete(projectId, d);

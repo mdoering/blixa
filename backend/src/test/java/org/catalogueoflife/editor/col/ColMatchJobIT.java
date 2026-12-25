@@ -10,6 +10,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.catalogueoflife.editor.name.ClbMatchClient;
 import org.catalogueoflife.editor.name.IdSeqMapper;
 import org.catalogueoflife.editor.name.NameUsage;
@@ -18,6 +20,9 @@ import org.catalogueoflife.editor.name.Status;
 import org.catalogueoflife.editor.project.IdentifierScope;
 import org.catalogueoflife.editor.project.Project;
 import org.catalogueoflife.editor.project.ProjectMapper;
+import org.catalogueoflife.editor.project.ProjectMember;
+import org.catalogueoflife.editor.project.ProjectMemberMapper;
+import org.catalogueoflife.editor.project.Role;
 import org.catalogueoflife.editor.support.AbstractPostgresIT;
 import org.catalogueoflife.editor.user.AppUser;
 import org.catalogueoflife.editor.user.AppUserMapper;
@@ -49,6 +54,7 @@ class ColMatchJobIT extends AbstractPostgresIT {
   private static final IdentifierScope TSN = new IdentifierScope("tsn", null);
 
   @Autowired ProjectMapper projects;
+  @Autowired ProjectMemberMapper members;
   @Autowired AppUserMapper users;
   @Autowired NameUsageMapper nameUsages;
   @Autowired IdSeqMapper idSeq;
@@ -290,7 +296,7 @@ class ColMatchJobIT extends AbstractPostgresIT {
   // keyless tsn scope contributing nothing at all -- ClbMatchClient.match is never even called with
   // a null datasetKey.
   @Test
-  void runSyncIteratesUsagesTimesMatchableScopesAndSkipsKeylessScopes() {
+  void runSyncIteratesUsagesTimesMatchableScopesAndSkipsKeylessScopes() throws Exception {
     int userId = createUser("col-match-run-owner");
     int pid = createProject("col-match-run");
 
@@ -340,5 +346,70 @@ class ColMatchJobIT extends AbstractPostgresIT {
         .containsExactly("col_id_missing");
     assertThat(scopeIssues(pid, unmatched.getId(), "ipni")).extracting(Issue::getRule)
         .containsExactly("ipni_id_missing");
+  }
+
+  // The rule keys are lower case, whatever the project calls the scope. Looking up the flags of "IPNI"
+  // under that name found none, so that a second run failed on the flag it had set before.
+  @Test
+  void aSecondRunWorksForAScopeInUpperCase() {
+    int userId = createUser("col-match-job-upper");
+    int pid = createProject("col-match-job-upper");
+    NameUsage u = createUsage(pid, "Absentus maior", null, userId);
+    when(clb.match(eq(IPNI_KEY), any(), any(), any(), any(), anyList())).thenReturn(noMatch());
+    IdentifierScope upper = new IdentifierScope("IPNI", IPNI_KEY);
+    assertThat(service.matchOneScope(pid, u.getId(), upper, userId)).isEqualTo(ColOutcome.UNMATCHED);
+    assertThat(service.matchOneScope(pid, u.getId(), upper, userId)).isEqualTo(ColOutcome.UNMATCHED);
+    assertThat(scopeIssues(pid, u.getId(), "ipni")).hasSize(1);
+  }
+
+  @Test
+  void aRunThatClbStoppedAnsweringGoesOnWhereItStopped() throws Exception {
+    int userId = createUser("col-match-outage");
+    int pid = createProject("col-match-outage");
+    Project p = projects.findById(pid);
+    p.setIdentifierScopes(List.of(COL));
+    projects.updateMetadata(p);
+    members.upsert(new ProjectMember(pid, userId, Role.OWNER.dbValue()));
+    for (int i = 0; i < 180; i++) createUsage(pid, "Aus bus" + i, null, userId);
+    NameUsage first = nameUsages.findByScientificName(pid, "Aus bus3").getFirst();
+
+    AtomicInteger calls = new AtomicInteger();
+    AtomicBoolean down = new AtomicBoolean(true);
+    when(clb.match(any(), any(), any(), any(), any(), anyList())).thenAnswer(call -> {
+      String name = call.getArgument(1);
+      calls.incrementAndGet();
+      boolean inFirstBatch = Integer.parseInt(name.substring(7)) < 50;
+      if (down.get() && (!inFirstBatch || name.equals("Aus bus3"))) throw new IllegalStateException("down");
+      return matched("ID");
+    });
+
+    long runId = service.start(userId, pid).id();
+    ColMatchRun stopped = await(runId);
+    assertThat(stopped.getStatus()).isEqualTo("FAILED");
+    assertThat(stopped.getError()).contains("ChecklistBank doesn't answer");
+    assertThat(stopped.getProcessed()).as("the names it had an answer for, and one failure").isEqualTo(50);
+    assertThat(stopped.getAdded()).isEqualTo(49);
+    assertThat(stopped.getFailed()).isEqualTo(1);
+    assertThat(stopped.getUnmatched()).isZero();
+    assertThat(scopeIssues(pid, first.getId(), "col")).as("an outage isn't a missing match").isEmpty();
+
+    down.set(false);
+    calls.set(0);
+    assertThat(service.start(userId, pid).id()).isEqualTo(runId);
+    ColMatchRun done = await(runId);
+    assertThat(done.getStatus()).isEqualTo("DONE");
+    assertThat(calls).as("only the names left").hasValue(130);
+    assertThat(done.getTotal()).isEqualTo(180);
+    assertThat(done.getProcessed()).isEqualTo(180);
+    assertThat(done.getAdded()).isEqualTo(179);
+
+    long next = service.start(userId, pid).id();
+    assertThat(next).as("a finished run isn't continued").isNotEqualTo(runId);
+    await(next);
+  }
+
+  private ColMatchRun await(long runId) throws InterruptedException {
+    for (int i = 0; i < 200 && "RUNNING".equals(runs.findById(runId).getStatus()); i++) Thread.sleep(50);
+    return runs.findById(runId);
   }
 }

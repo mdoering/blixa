@@ -1,5 +1,7 @@
 package org.catalogueoflife.editor.name;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import life.catalogue.api.model.CSLType;
@@ -8,6 +10,7 @@ import org.catalogueoflife.editor.audit.Operation;
 import org.catalogueoflife.editor.name.dto.ContainerTitleFacet;
 import org.catalogueoflife.editor.name.dto.CreateReferenceRequest;
 import org.catalogueoflife.editor.name.dto.UpdateReferenceRequest;
+import org.catalogueoflife.editor.name.export.TableExport;
 import org.catalogueoflife.editor.project.ProjectService;
 import org.catalogueoflife.editor.project.Role;
 import org.catalogueoflife.editor.validation.IssueMapper;
@@ -38,11 +41,12 @@ public class ReferenceService {
   private final PdfService pdfService;
   private final ReferenceCitationService citationService;
   private final ReferenceLinks referenceLinks;
+  private final TableExport tableExport;
 
   public ReferenceService(ReferenceMapper references, IdSeqMapper idSeq, ProjectService projects,
       AuditService audit, ObjectMapper objectMapper, NameUsageMapper usages, ApplicationEventPublisher events,
       IssueMapper issues, PdfService pdfService, ReferenceCitationService citationService,
-      ReferenceLinks referenceLinks) {
+      ReferenceLinks referenceLinks, TableExport tableExport) {
     this.references = references;
     this.idSeq = idSeq;
     this.projects = projects;
@@ -54,6 +58,7 @@ public class ReferenceService {
     this.pdfService = pdfService;
     this.citationService = citationService;
     this.referenceLinks = referenceLinks;
+    this.tableExport = tableExport;
   }
 
   // Paged reference listing: optional full-text citation search (q) and optional inclusive year
@@ -75,16 +80,13 @@ public class ReferenceService {
         yearFrom, yearTo);
   }
 
-  // Runaway guard for the unpaginated TSV export below.
-  private static final int EXPORT_CAP = 100_000;
-
-  // Export variant of search(): same q/yearFrom/yearTo filters, no pagination -- every matching
-  // reference as raw models for the TSV download (see ReferenceController#exportTsv / SearchTsv).
-  public List<Reference> exportRows(int userId, int projectId, String q, Integer yearFrom,
-      Integer yearTo) {
+  // Export variant of search(): same q/yearFrom/yearTo filters, but every match, as a temporary TSV file
+  // for the caller to send and delete (see ReferenceController#exportTsv).
+  public Path exportTsv(int userId, int projectId, String q, Integer yearFrom, Integer yearTo)
+      throws IOException {
     projects.requireRole(userId, projectId);
-    return references.search(projectId, (q == null || q.isBlank()) ? null : q.trim(), yearFrom,
-        yearTo, EXPORT_CAP, 0);
+    return tableExport.references(projectId, (q == null || q.isBlank()) ? null : q.trim(), yearFrom,
+        yearTo);
   }
 
   public Reference get(int userId, int projectId, int id) {

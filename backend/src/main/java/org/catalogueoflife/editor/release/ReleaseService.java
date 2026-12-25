@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import org.catalogueoflife.editor.coldp.export.ColdpWriter;
 import org.catalogueoflife.editor.project.Project;
 import org.catalogueoflife.editor.project.ProjectMapper;
@@ -92,17 +93,18 @@ public class ReleaseService {
   public void build(int projectId, int releaseId) {
     Path target = releaseDir.resolve(releaseId + ".zip");
     try {
-      ColdpWriter.Counts counts = writer.write(projectId, target);
       OffsetDateTime since = releases.latestReadyCreatedAt(projectId);
-      String metricsJson = this.metrics.compute(projectId, since);
-      int updated = releases.ready(releaseId, counts.nameUsageCount(), metricsJson, target.toString(),
+      AtomicReference<String> metricsJson = new AtomicReference<>();
+      ColdpWriter.Counts counts = writer.write(projectId, target,
+          () -> metricsJson.set(this.metrics.compute(projectId, since)));
+      int updated = releases.ready(releaseId, counts.nameUsageCount(), metricsJson.get(), target.toString(),
           downloadFileName(projectId, releaseId), Files.size(target));
       if (updated == 0) {
         // The release row was deleted (or left BUILDING) mid-build -> the zip we just wrote has no
         // DB reference and no retention sweep, so remove it rather than leak it.
         Files.deleteIfExists(target);
       }
-    } catch (Exception e) {
+    } catch (Exception | Error e) { // an Error too, e.g. out of memory: the release must not stay BUILDING
       log.warn("release build {} failed for project {}: {}", releaseId, projectId, e.getMessage(), e);
       releases.fail(releaseId, e.getMessage());
       try { Files.deleteIfExists(target); } catch (IOException ignored) { }

@@ -1,7 +1,15 @@
 package org.catalogueoflife.editor.col;
 
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.catalogueoflife.editor.col.dto.ColMatchRunResponse;
 import org.catalogueoflife.editor.name.ClbMatchClient;
 import org.catalogueoflife.editor.name.ColMatchService;
@@ -19,6 +27,7 @@ import org.catalogueoflife.editor.validation.IssueMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.core.task.TaskRejectedException;
 import org.springframework.dao.DuplicateKeyException;
@@ -47,12 +56,18 @@ public class ColMatchJobService {
 
   private static final String ENTITY = "name_usage";
 
+  /** Names looked up between two updates of the run's row. */
+  private static final int BATCH = 50;
+  /** So many failed lookups, with none that worked in between, mean that CLB is down. */
+  private static final int OUTAGE = 100;
+
   private final NameUsageMapper usages;
   private final IssueMapper issues;
   private final ProjectMapper projects;
   private final ProjectService projectService;
   private final ClbMatchClient clb;
   private final ColMatchRunMapper runs;
+  private final int parallelLookups;
 
   // Self-reference through the Spring proxy so run()'s @Async and runSync's per-usage-per-scope
   // matchOneScope calls actually go through their proxied annotations (@Async / @Transactional) --
@@ -64,13 +79,15 @@ public class ColMatchJobService {
   private ColMatchJobService self;
 
   public ColMatchJobService(NameUsageMapper usages, IssueMapper issues, ProjectMapper projects,
-      ProjectService projectService, ClbMatchClient clb, ColMatchRunMapper runs) {
+      ProjectService projectService, ClbMatchClient clb, ColMatchRunMapper runs,
+      @Value("${coldp.col.parallel-lookups:4}") int parallelLookups) {
     this.usages = usages;
     this.issues = issues;
     this.projects = projects;
     this.projectService = projectService;
     this.clb = clb;
     this.runs = runs;
+    this.parallelLookups = parallelLookups;
   }
 
   private static final String RUN_IN_PROGRESS = "a COL match run is already in progress for this project";
@@ -88,10 +105,15 @@ public class ColMatchJobService {
     if (runs.findRunningByProject(projectId) != null) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, RUN_IN_PROGRESS);
     }
-    ColMatchRun run = new ColMatchRun();
-    run.setProjectId(projectId);
+    ColMatchRun run = resumable(projectId);
     try {
-      runs.insertRunning(run);
+      if (run == null) {
+        run = new ColMatchRun();
+        run.setProjectId(projectId);
+        runs.insertRunning(run);
+      } else {
+        runs.resume(run.getId());
+      }
     } catch (DuplicateKeyException e) {
       // Lost the race against another concurrent start() for the same project: both passed the
       // pre-check above before either INSERT committed. col_match_run_active_idx (a partial unique
@@ -112,6 +134,17 @@ public class ColMatchJobService {
           "COL match service busy, try again later");
     }
     return ColMatchRunResponse.of(runs.findById(run.getId()));
+  }
+
+  // The last run, if it failed or was interrupted on its way no more than a week ago: a run over a large
+  // project takes hours, so starting again goes on after the last name it looked up. A run continues in
+  // its own row, with its counts.
+  private ColMatchRun resumable(int projectId) {
+    ColMatchRun last = runs.findLatestByProject(projectId);
+    boolean stopped = last != null && "FAILED".equals(last.getStatus()) && last.getLastUsageId() != null
+        && last.getFinishedAt() != null
+        && last.getFinishedAt().isAfter(OffsetDateTime.now().minusDays(7));
+    return stopped ? last : null;
   }
 
   // Poll target for the 202's id: any project member may check progress (same "any role may read"
@@ -151,7 +184,7 @@ public class ColMatchJobService {
   public void run(int projectId, long runId, int userId) {
     try {
       runSync(projectId, runId, userId);
-    } catch (Exception e) {
+    } catch (Exception | Error e) { // an Error too: the run must not stay RUNNING
       log.warn("col-match run {} failed for project {}: {}", runId, projectId, e.getMessage(), e);
       runs.fail(runId, e.getMessage());
     }
@@ -168,13 +201,13 @@ public class ColMatchJobService {
   // unconditional deleteScopeFlags-then-insert. A missing usage (deleted concurrently, or a stale
   // id) is treated as UNMATCHED with no flag reconcile at all, since there is no entity left to
   // flag.
-  @Transactional
+  //
+  // CLB is asked outside of any transaction, so that a slow answer doesn't hold a database connection.
   public ColOutcome matchOneScope(int projectId, int usageId, IdentifierScope scope, int userId) {
     NameUsage u = usages.findByIdInProject(projectId, usageId);
     if (u == null) {
       return ColOutcome.UNMATCHED;
     }
-    String stored = ColMatchService.scopedIdFrom(u.getAlternativeId(), scope.scope());
     Project project = projects.findById(projectId);
     // Project.nomCode is the NomCode enum (see ProjectService.parseNomCode); its name() is already
     // upper-case (ZOOLOGICAL, BOTANICAL, ...) which the CLB `code` param parses tolerantly -- same
@@ -184,7 +217,15 @@ public class ColMatchJobService {
     List<RankName> classification = usages.findClassification(projectId, usageId);
     JsonNode root = clb.match(scope.datasetKey(), u.getScientificName(), u.getAuthorship(), rank,
         code, classification);
-    String matched = bestColId(root);
+    return self.storeMatch(projectId, u, scope, bestColId(root), userId);
+  }
+
+  // The second half of matchOneScope, for the version of the name CLB was asked about.
+  @Transactional
+  public ColOutcome storeMatch(int projectId, NameUsage u, IdentifierScope scope, String matched,
+      int userId) {
+    int usageId = u.getId();
+    String stored = ColMatchService.scopedIdFrom(u.getAlternativeId(), scope.scope());
 
     // Lower-case the scope for the rule keys so they match the CURIE prefix casing (scopedIdFrom /
     // mergeScopedId lower-case it too) -- a project configuring `IPNI` stores `ipni:<id>` and
@@ -231,7 +272,7 @@ public class ColMatchJobService {
       }
     }
 
-    reconcileScopeFlag(projectId, usageId, scope, newRule, severity, message);
+    reconcileScopeFlag(projectId, usageId, scopeKey, newRule, severity, message);
     return outcome;
   }
 
@@ -243,9 +284,8 @@ public class ColMatchJobService {
   // deleted; a genuinely new rule is inserted OPEN. This is the status-preserving counterpart to
   // ValidationService.revalidateUsage's reopen/updateFinding reconcile, scoped to the three
   // <scope>_id_* rule keys that method deliberately ignores (see its `ruleKeys` guard).
-  private void reconcileScopeFlag(int projectId, int usageId, IdentifierScope scope, String newRule,
+  private void reconcileScopeFlag(int projectId, int usageId, String scopeKey, String newRule,
       String severity, String message) {
-    String scopeKey = scope.scope();
     List<Issue> existing = issues.findScopeFlags(projectId, ENTITY, usageId,
         scopeKey + "_id_added", scopeKey + "_id_updated", scopeKey + "_id_missing");
     boolean keptMatching = false;
@@ -253,7 +293,7 @@ public class ColMatchJobService {
       if (newRule != null && e.getRule().equals(newRule) && !keptMatching) {
         keptMatching = true; // same flag recurs -> preserve it (status untouched)
       } else {
-        issues.deleteById(e.getId()); // resolved / different-rule / stray duplicate -> remove
+        issues.deleteByIds(List.of(e.getId())); // resolved / different-rule / stray duplicate -> remove
       }
     }
     if (newRule != null && !keptMatching) {
@@ -261,42 +301,64 @@ public class ColMatchJobService {
     }
   }
 
-  // Iterates every usage in the project (findAllIds, id order) x every matchable scope (the
-  // project's configured identifierScopes filtered to a non-blank datasetKey), running
-  // matchOneScope for each usage x scope pair and tallying processed + the matching per-outcome
-  // counter into the col_match_run row (total = usages x matchableScopes; a project with no
-  // matchable scope finishes immediately with total 0, the nested loop simply never running). Calls
-  // through `self` (the Spring proxy), not `this` -- exactly like ValidationService.revalidateProject's
-  // self.revalidateUsage -- so each iteration's matchOneScope actually runs under its OWN
-  // @Transactional proxy invocation (a plain `this.matchOneScope(...)` call bypasses the proxy
-  // entirely, and the whole project's worth of reconcileScopeFlag+updateAlternativeId+insertColFlag
-  // would silently collapse into ONE outer transaction for the whole run instead of one per usage x
-  // scope). runSync itself must NOT be @Transactional for the same reason. A usage x scope pair
-  // whose matchOneScope throws (e.g. ClbMatchClient surfacing a 502; a lost CAS race no longer
-  // throws -- see matchOneScope's rows==0 branch) is counted as UNMATCHED here, but matchOneScope
-  // itself is @Transactional, so the exception rolls back that whole matchOneScope invocation --
-  // including its reconcileScopeFlag deletes/inserts -- for that usage x scope pair. The usage's
-  // prior <scope>_id_* flag (and prior <scope>:<id>, if any) is therefore RETAINED, not deleted: a
-  // transient failure (e.g. a CLB 502) never wipes a previously-good match. This does mean the run's
-  // UNMATCHED counter and that usage's actual flag/id can disagree for this run (still showing its
-  // unchanged, still-valid prior match) -- a benign counter/flag mismatch, not data loss.
-  public void runSync(int projectId, long runId, int userId) {
-    Project project = projects.findById(projectId);
-    List<IdentifierScope> matchable = matchableScopes(project);
-    List<Integer> ids = usages.findAllIds(projectId);
-    runs.setTotal(runId, ids.size() * matchable.size());
-    for (int id : ids) {
-      for (IdentifierScope scope : matchable) {
-        ColOutcome outcome;
-        try {
-          outcome = self.matchOneScope(projectId, id, scope, userId);
-        } catch (RuntimeException e) {
-          outcome = ColOutcome.UNMATCHED;
+  // Looks up every name of the project (by id) in every matchable scope, a few names at a time, and adds
+  // the outcomes to the run's row batch by batch. A run that was stopped goes on after its last batch;
+  // total covers what it did before plus what is left. A project with no matchable scope finishes
+  // immediately with total 0.
+  //
+  // Each lookup stores its result in a transaction of its own (storeMatch), so runSync must not be
+  // @Transactional. A lookup that fails, for example because CLB answers with an error, counts as FAILED
+  // and leaves the name as it is, its identifier and flags included. If CLB doesn't answer at all any
+  // more, the run stops, and the names of the failed batches are looked up again when it goes on.
+  public void runSync(int projectId, long runId, int userId) throws InterruptedException {
+    List<IdentifierScope> matchable = matchableScopes(projects.findById(projectId));
+    ColMatchRun run = runs.findById(runId);
+    int after = run.getLastUsageId() == null ? 0 : run.getLastUsageId();
+    List<Integer> ids = usages.findAllIds(projectId).stream().filter(id -> id > after).toList();
+    runs.setTotal(runId, run.getProcessed() + ids.size() * matchable.size());
+    if (!matchable.isEmpty()) {
+      Map<ColOutcome, Long> open = new EnumMap<>(ColOutcome.class); // not in the run's row yet
+      try (ExecutorService lookups = Executors.newFixedThreadPool(parallelLookups,
+          Thread.ofPlatform().name("col-lookup-", 0).daemon().factory())) {
+        for (int from = 0; from < ids.size(); from += BATCH) {
+          List<Integer> batch = ids.subList(from, Math.min(from + BATCH, ids.size()));
+          List<Callable<List<ColOutcome>>> tasks = batch.stream()
+              .<Callable<List<ColOutcome>>>map(id -> () -> matchAllScopes(projectId, id, matchable, userId))
+              .toList();
+          boolean answered = false;
+          for (Future<List<ColOutcome>> lookup : lookups.invokeAll(tasks)) {
+            for (ColOutcome outcome : lookup.resultNow()) {
+              open.merge(outcome, 1L, Long::sum);
+              answered |= outcome != ColOutcome.FAILED;
+            }
+          }
+          if (!answered && open.get(ColOutcome.FAILED) >= OUTAGE) {
+            throw new IllegalStateException("ChecklistBank doesn't answer. Start again later to go on "
+                + "with the names not looked up yet.");
+          }
+          if (answered || from + BATCH >= ids.size()) {
+            runs.addOutcomes(runId, open, batch.getLast());
+            open.clear();
+          }
         }
-        runs.tick(runId, outcome.name());
       }
     }
     runs.finish(runId);
+  }
+
+  // The scopes of one name one after the other, as each of them may add an identifier to it.
+  private List<ColOutcome> matchAllScopes(int projectId, int usageId, List<IdentifierScope> scopes,
+      int userId) {
+    List<ColOutcome> outcomes = new ArrayList<>(scopes.size());
+    for (IdentifierScope scope : scopes) {
+      try {
+        outcomes.add(matchOneScope(projectId, usageId, scope, userId));
+      } catch (RuntimeException e) {
+        log.debug("Looking up usage {}/{} in {} failed", projectId, usageId, scope.scope(), e);
+        outcomes.add(ColOutcome.FAILED);
+      }
+    }
+    return outcomes;
   }
 
   // A scope is matchable iff its datasetKey is non-blank (see IdentifierScope's javadoc); a project

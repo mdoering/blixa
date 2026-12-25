@@ -1,5 +1,6 @@
 package org.catalogueoflife.editor.col;
 
+import java.util.Map;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Options;
@@ -21,22 +22,32 @@ public interface ColMatchRunMapper {
   @Update("UPDATE col_match_run SET total = #{total} WHERE id = #{runId}")
   int setTotal(@Param("runId") long runId, @Param("total") int total);
 
-  // processed always increments; exactly one of verified/added/updated/unmatched increments too,
-  // selected by outcome (ColOutcome.name()) -- ColMatchJobService.runSync's per-usage tally.
+  // Adds the outcomes of a batch of names, whose last one is lastUsageId.
   @Update("""
-      <script>
       UPDATE col_match_run
-      SET processed = processed + 1,
-      <choose>
-        <when test="outcome == 'VERIFIED'">verified = verified + 1</when>
-        <when test="outcome == 'ADDED'">added = added + 1</when>
-        <when test="outcome == 'UPDATED'">updated = updated + 1</when>
-        <otherwise>unmatched = unmatched + 1</otherwise>
-      </choose>
+      SET processed = processed + #{verified} + #{added} + #{updated} + #{unmatched} + #{failed},
+          verified = verified + #{verified}, added = added + #{added}, updated = updated + #{updated},
+          unmatched = unmatched + #{unmatched}, failed = failed + #{failed},
+          last_usage_id = #{lastUsageId}
       WHERE id = #{runId}
-      </script>
       """)
-  int tick(@Param("runId") long runId, @Param("outcome") String outcome);
+  int addCounts(@Param("runId") long runId, @Param("verified") long verified,
+      @Param("added") long added, @Param("updated") long updated, @Param("unmatched") long unmatched,
+      @Param("failed") long failed, @Param("lastUsageId") int lastUsageId);
+
+  default void addOutcomes(long runId, Map<ColOutcome, Long> outcomes, int lastUsageId) {
+    addCounts(runId, outcomes.getOrDefault(ColOutcome.VERIFIED, 0L),
+        outcomes.getOrDefault(ColOutcome.ADDED, 0L), outcomes.getOrDefault(ColOutcome.UPDATED, 0L),
+        outcomes.getOrDefault(ColOutcome.UNMATCHED, 0L), outcomes.getOrDefault(ColOutcome.FAILED, 0L),
+        lastUsageId);
+  }
+
+  // Lets a run that failed or was interrupted go on where it stopped.
+  @Update("""
+      UPDATE col_match_run SET status = 'RUNNING', error = NULL, finished_at = NULL
+      WHERE id = #{runId} AND status = 'FAILED'
+      """)
+  int resume(@Param("runId") long runId);
 
   @Update("UPDATE col_match_run SET status = 'DONE', finished_at = now() WHERE id = #{runId}")
   int finish(@Param("runId") long runId);

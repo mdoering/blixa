@@ -16,6 +16,8 @@ public class ColMatchRun {
   private Integer added;
   private Integer updated;
   private Integer unmatched;
+  private Integer failed;
+  private Integer lastUsageId;
   private OffsetDateTime startedAt;
   private OffsetDateTime finishedAt;
   private String error;
@@ -38,6 +40,10 @@ public class ColMatchRun {
   public void setUpdated(Integer updated) { this.updated = updated; }
   public Integer getUnmatched() { return unmatched; }
   public void setUnmatched(Integer unmatched) { this.unmatched = unmatched; }
+  public Integer getFailed() { return failed; }
+  public void setFailed(Integer failed) { this.failed = failed; }
+  public Integer getLastUsageId() { return lastUsageId; }
+  public void setLastUsageId(Integer lastUsageId) { this.lastUsageId = lastUsageId; }
   public OffsetDateTime getStartedAt() { return startedAt; }
   public void setStartedAt(OffsetDateTime startedAt) { this.startedAt = startedAt; }
   public OffsetDateTime getFinishedAt() { return finishedAt; }

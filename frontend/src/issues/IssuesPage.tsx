@@ -12,7 +12,7 @@ import {
   Title,
 } from '@mantine/core';
 import { IconDotsVertical, IconRefresh } from '@tabler/icons-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
@@ -22,6 +22,7 @@ import { issueSummary, listIssues, reviewIssue, revalidate } from '../api/issues
 import HelpLink from '../components/HelpLink';
 
 const PAGE = 25;
+const RUNNING_POLL_MS = 3000;
 const SEVERITY_COLOR: Record<string, string> = { error: 'red', warning: 'yellow', info: 'blue' };
 const STATUS_COLOR: Record<string, string> = {
   open: 'orange',
@@ -48,7 +49,9 @@ export default function IssuesPage() {
   const { data: summary } = useQuery({
     queryKey: ['issueSummary', pid],
     queryFn: () => issueSummary(pid),
+    refetchInterval: (query) => (query.state.data?.running ? RUNNING_POLL_MS : false),
   });
+  const running = summary?.running ?? false;
   const { data: issues } = useQuery({
     queryKey: ['issues', pid, status, severity, page],
     queryFn: () =>
@@ -66,12 +69,26 @@ export default function IssuesPage() {
   };
   const revalidateMut = useMutation({
     mutationFn: () => revalidate(pid),
-    onSuccess: async () => {
-      await refresh();
-      notifications.show({ message: 'Revalidated' });
+    onSuccess: async (fresh) => {
+      queryClient.setQueryData(['issueSummary', pid], fresh);
+      if (fresh.running) {
+        notifications.show({ message: 'This project is large: the revalidation goes on in the background.' });
+      } else {
+        await refresh();
+        notifications.show({ message: 'Revalidated' });
+      }
     },
     onError: (e) => notifications.show({ color: 'red', message: messageFor(e, 'Revalidate failed') }),
   });
+  // A run that went on in the background has ended.
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      void queryClient.invalidateQueries({ queryKey: ['issues', pid] });
+      notifications.show({ message: 'Revalidated' });
+    }
+    wasRunning.current = running;
+  }, [running, pid, queryClient]);
   const reviewMut = useMutation({
     mutationFn: ({ id, action }: { id: number; action: string }) => reviewIssue(pid, id, action),
     onSuccess: refresh,
@@ -93,7 +110,7 @@ export default function IssuesPage() {
           <Button
             leftSection={<IconRefresh size={14} />}
             variant="default"
-            loading={revalidateMut.isPending}
+            loading={revalidateMut.isPending || running}
             onClick={() => revalidateMut.mutate()}
           >
             Revalidate

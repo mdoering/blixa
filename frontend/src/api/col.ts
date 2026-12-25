@@ -15,13 +15,15 @@ export interface ColMatchRun {
   added: number;
   updated: number;
   unmatched: number;
+  // lookups ChecklistBank gave no answer to
+  failed: number;
   startedAt: string | null;
   finishedAt: string | null;
   error: string | null;
 }
 
-// Kicks off the bulk job (editors only, enforced server-side) -- 202 with the freshly-inserted
-// RUNNING (or, for a tiny/empty project, already-DONE) row.
+// Kicks off the bulk job (editors only, enforced server-side) -- 202 with the RUNNING (or, for a
+// tiny/empty project, already-DONE) row. A run that failed on its way goes on, under its old id.
 export function startColMatch(pid: number): Promise<ColMatchRun> {
   return api<ColMatchRun>(`/api/projects/${pid}/col-match`, { method: 'POST' });
 }

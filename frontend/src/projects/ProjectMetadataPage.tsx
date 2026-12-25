@@ -216,7 +216,11 @@ export default function ProjectMetadataPage() {
 
   const startMatchMut = useMutation({
     mutationFn: () => startColMatch(id),
-    onSuccess: (run) => setMatchRunId(run.id),
+    onSuccess: (run) => {
+      // a run that goes on has its old id: without this the failed one would stay on the page
+      queryClient.setQueryData(['colMatchRun', id, run.id], run);
+      setMatchRunId(run.id);
+    },
     onError: (e) =>
       notifications.show({
         color: 'red',
@@ -765,6 +769,11 @@ export default function ProjectMetadataPage() {
                   <Badge color="red" variant="light">
                     unmatched {matchRun.unmatched}
                   </Badge>
+                  {matchRun.failed > 0 && (
+                    <Badge color="gray" variant="light">
+                      no answer {matchRun.failed}
+                    </Badge>
+                  )}
                 </Group>
                 <Text size="sm" c="dimmed">
                   Flags appear in the{' '}
@@ -778,6 +787,8 @@ export default function ProjectMetadataPage() {
             {matchRun?.status === 'FAILED' && (
               <Alert color="red" title="Match all identifiers failed">
                 {matchRun.error ?? 'Unknown error'}
+                {matchRun.processed > 0 &&
+                  ` ${matchRun.processed} of ${matchRun.total} lookups were done; Match all identifiers goes on from there.`}
               </Alert>
             )}
           </Stack>

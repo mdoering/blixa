@@ -329,6 +329,46 @@ test(
   10000,
 );
 
+test('a stopped match run says how far it came and goes on under its old id', async () => {
+  const run = {
+    id: 7,
+    projectId: 3,
+    status: 'FAILED',
+    total: 200,
+    processed: 50,
+    verified: 48,
+    added: 0,
+    updated: 0,
+    unmatched: 0,
+    failed: 2,
+    startedAt: '2026-07-09T00:00:00Z',
+    finishedAt: '2026-07-09T00:00:05Z',
+    error: "ChecklistBank doesn't answer.",
+  };
+  let resumed = false;
+  const current = () =>
+    HttpResponse.json(resumed ? { ...run, status: 'DONE', processed: 200, verified: 198 } : run);
+  server.use(
+    http.get('/api/projects/3', () => HttpResponse.json(projectWithMatchableScope)),
+    noLatestExportRun,
+    http.get('/api/projects/3/col-match/latest', current),
+    http.get('/api/projects/3/col-match/7', current),
+    http.post('/api/projects/3/col-match', () => {
+      resumed = true;
+      return HttpResponse.json({ ...run, status: 'RUNNING', error: null }, { status: 202 });
+    }),
+  );
+  renderPage();
+  await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('Mammals'));
+  await openTab('Tools');
+  expect(await screen.findByText(/50 of 200 lookups were done/)).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: 'Match all identifiers' }));
+  await waitFor(() => expect(screen.getByText('verified 198')).toBeInTheDocument(), { timeout: 4000 });
+  expect(screen.getByText('no answer 2')).toBeInTheDocument();
+  expect(screen.queryByText(/lookups were done/)).not.toBeInTheDocument();
+}, 10000);
+
 test('a project with no matchable identifier scope disables "Match all identifiers" and shows a hint', async () => {
   server.use(
     http.get('/api/projects/3', () =>

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -26,6 +27,7 @@ class SearchTsvExportIT extends AbstractPostgresIT {
   @Autowired MockMvc mvc;
   @Autowired AppUserService users;
   @Autowired ObjectMapper json;
+  @Autowired JdbcTemplate jdbc;
 
   private void ensureUser(String username) {
     AppUser existing = users.requireByUsernameOrNull(username);
@@ -103,5 +105,22 @@ class SearchTsvExportIT extends AbstractPostgresIT {
     assertThat(lines[0].split("\t", -1)).containsExactly("id", "citation", "doi", "issued");
     assertThat(body).contains("Darwin 1859 On the Origin\t10.1/origin\t1859");
     assertThat(body).doesNotContain("Linnaeus");
+  }
+
+  // The download used to end at 100,000 rows without a word.
+  @Test
+  @WithMockUser(username = "tsvLargeOwner")
+  void theDownloadHasEveryRow() throws Exception {
+    ensureUser("tsvLargeOwner");
+    long pid = createProject("tsvlarge");
+    jdbc.update("INSERT INTO name_usage (project_id, id, status, scientific_name, rank) "
+        + "SELECT ?, g, 'ACCEPTED', 'Aus b' || g, 'species' FROM generate_series(1, 100001) g", (int) pid);
+    jdbc.update("INSERT INTO reference (project_id, id, citation) "
+        + "SELECT ?, g, 'Paper ' || g FROM generate_series(1, 100001) g", (int) pid);
+    for (String table : new String[] {"usages", "references"}) {
+      String all = mvc.perform(get("/api/projects/" + pid + "/" + table + "/export.tsv"))
+          .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+      assertThat(all.lines().count()).as(table).isEqualTo(100_002);
+    }
   }
 }

@@ -4,9 +4,11 @@ import java.util.List;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
+import org.apache.ibatis.cursor.Cursor;
 import org.catalogueoflife.editor.child.dto.NameRelationRequest;
 import org.catalogueoflife.editor.child.dto.NameRelationResponse;
 
@@ -36,6 +38,10 @@ public interface NameRelationMapper {
 
   @Select(SELECT + " WHERE nr.project_id = #{projectId} ORDER BY nr.id")
   List<NameRelationResponse> findByProject(@Param("projectId") int projectId);
+
+  @Select(SELECT + " WHERE nr.project_id = #{projectId} ORDER BY nr.id")
+  @Options(fetchSize = 1000)
+  Cursor<NameRelationResponse> streamByProject(@Param("projectId") int projectId);
 
   @Select(SELECT + " WHERE nr.project_id = #{projectId} AND nr.id = #{id}")
   NameRelationResponse findById(@Param("projectId") int projectId, @Param("id") int id);

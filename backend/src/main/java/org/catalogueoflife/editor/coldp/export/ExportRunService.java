@@ -153,7 +153,7 @@ public class ExportRunService {
       String fileName = downloadFileName(projectId);
       runs.finish(runId, targetPath.toString(), fileName, Files.size(targetPath),
           counts.nameUsageCount(), counts.referenceCount());
-    } catch (Exception e) {
+    } catch (Exception | Error e) { // an Error too, e.g. out of memory: the run must not stay RUNNING
       log.warn("export run {} failed for project {}: {}", runId, projectId, e.getMessage(), e);
       runs.fail(runId, e.getMessage());
       // Best-effort cleanup of whatever partial file ColdpWriter may have left behind -- a failed

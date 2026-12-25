@@ -4,9 +4,11 @@ import java.util.List;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
+import org.apache.ibatis.cursor.Cursor;
 import org.catalogueoflife.editor.child.dto.TypeMaterialRequest;
 import org.catalogueoflife.editor.child.dto.TypeMaterialResponse;
 
@@ -31,6 +33,11 @@ public interface TypeMaterialMapper {
 
   @Select(SELECT + " WHERE project_id = #{projectId} ORDER BY id")
   List<TypeMaterialResponse> findByProject(@Param("projectId") int projectId);
+
+  // The same, read as it is needed instead of all at once. To be used within a transaction.
+  @Select(SELECT + " WHERE project_id = #{projectId} ORDER BY id")
+  @Options(fetchSize = 1000)
+  Cursor<TypeMaterialResponse> streamByProject(@Param("projectId") int projectId);
 
   @Select(SELECT + " WHERE project_id = #{projectId} AND id = #{id}")
   TypeMaterialResponse findById(@Param("projectId") int projectId, @Param("id") int id);

@@ -40,8 +40,9 @@ restructuring.
 **The whole project:**
 
 1. Open **Issues** in the sidebar.
-2. Click **Revalidate** (top right). On a large project this can take a while.
-3. A "Revalidated" notification appears and the table refreshes.
+2. Click **Revalidate** (top right).
+3. A "Revalidated" notification appears and the table refreshes. On a large project this can take
+   a few minutes. It runs in the background, so you can go on working or leave the page.
 
 **One group (a taxon and everything below it):**
 
@@ -50,7 +51,7 @@ restructuring.
 3. A notification sums up the group, e.g. "Revalidated this group: 12 issues (0 errors, 4
    warnings)".
 
-Use the group version on large projects. It is much faster than revalidating everything.
+Use the group version when only one part of a large project has changed.
 
 ## The Issues page
 
@@ -102,7 +103,7 @@ reopen) is done on the **Issues** page.
 ## Worked example: the Felidae playground
 
 The [playground dataset](/help/tutorial) has flaws planted on purpose. Right after you import it, the
-**Issues** page shows 1 error, 8 warnings and about 390 infos:
+**Issues** page shows 1 error, 8 warnings and about 335 infos:
 
 | Rule | Severity | Name | How to fix it |
 |---|---|---|---|
@@ -111,8 +112,7 @@ The [playground dataset](/help/tutorial) has flaws planted on purpose. Right aft
 | `suspicious_name_characters` | warning | *Panthera pardus orientаlis* contains a Cyrillic "а" that looks like a Latin "a" (F6). | Open the name, retype the scientific name with a Latin "a" and save. See [Edit names & taxon data](/help/edit-names). |
 | `unparsable_name` | warning | *Felis sp. "Bornean form"* is an informal placeholder (F8). | Edit or remove it, or **Reject** the issue if you want to keep the placeholder. See [Edit names & taxon data](/help/edit-names). |
 | `duplicate_name` ×2 | warning | *Lynx rufus* was entered twice (F3). | Merge the two records. See [Merge selected names](/help/merge#merge-selected-names). |
-| `missing_published_in` ×~330 | info | Names with no published-in reference. | Not planted: real gaps in the source data. Add references over time, or filter by **error** and **warning** to focus on the rest. |
-| `genus_year_after_species` ×~60 | info | A species is dated earlier than its genus. | Not planted, and usually correct: many cats were described in *Felis* before their current genus existed. Mark them **Accepted**. |
+| `missing_published_in` ×~335 | info | Names with no published-in reference. | Not planted: real gaps in the source data. Add references over time, or filter by **error** and **warning** to focus on the rest. |
 
 Try this:
 

@@ -197,6 +197,10 @@ project at once.
    - **added**: a missing identifier was added.
    - **updated**: a different identifier was found and replaced the stored one.
    - **unmatched**: no match was found.
+   - **no answer**: ChecklistBank gave no answer for the name. Nothing was changed; run it again later.
+
+A large project takes hours. If ChecklistBank stops answering, or Blixa is restarted, the run stops
+and says so. Click **Match all identifiers** again within a week to go on from there.
 
 Added, updated and missing identifiers are flagged on the [Issues](/help/validation) page (rules
 such as `col_id_added`, `col_id_updated` and `col_id_missing`), so you can review them.

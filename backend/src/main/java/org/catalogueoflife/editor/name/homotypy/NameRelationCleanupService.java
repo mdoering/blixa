@@ -16,12 +16,12 @@ import life.catalogue.basgroup.NameRelationJudge;
 import life.catalogue.basgroup.NameRelationJudge.Judged;
 import life.catalogue.basgroup.NameRelationJudge.PairResult;
 import life.catalogue.basgroup.NameRelationRules.Rel;
+import java.util.stream.Collectors;
 import org.catalogueoflife.editor.child.NameRelationMapper;
 import org.catalogueoflife.editor.child.NameRelationService;
 import org.catalogueoflife.editor.child.dto.NameRelationResponse;
 import org.catalogueoflife.editor.name.NameUsage;
 import org.catalogueoflife.editor.name.NameUsageMapper;
-import org.catalogueoflife.editor.name.SynAccLink;
 import org.catalogueoflife.editor.name.SynonymAcceptedMapper;
 import org.catalogueoflife.editor.name.homotypy.dto.CleanupRequest;
 import org.catalogueoflife.editor.name.homotypy.dto.CleanupRequest.RelationRef;
@@ -131,14 +131,9 @@ public class NameRelationCleanupService {
     Project project = projects.requireVisible(userId, projectId);
     NomCode code = project.getNomCode();
 
-    // one query each for usages, synonym links and relations, whatever the size of the project
-    Map<Integer, NameUsage> byId = new HashMap<>();
-    for (NameUsage u : usages.findAllByProject(projectId)) {
-      byId.put(u.getId(), u);
-    }
     Set<Integer> scope = null;
     if (rootId != null) {
-      if (!byId.containsKey(rootId)) {
+      if (usages.findByIdInProject(projectId, rootId) == null) {
         throw new ResponseStatusException(HttpStatus.NOT_FOUND, "name usage not found");
       }
       scope = subtreeWithSynonyms(projectId, rootId);
@@ -160,8 +155,10 @@ public class NameRelationCleanupService {
       byPair.computeIfAbsent(Set.of(r.usageId(), r.relatedUsageId()), k -> new ArrayList<>()).add(r);
     }
 
-    // Names are mapped lazily, only for usages the candidates relate. Unknown ids give null, which
+    // Only the names the candidates relate are loaded, and mapped lazily. Unknown ids give null, which
     // makes the judge skip the pair (a relation to a usage that no longer exists).
+    Map<Integer, NameUsage> byId = usages.findMap(projectId,
+        byPair.keySet().stream().flatMap(Set::stream).collect(Collectors.toSet()));
     Map<String, Name> names = new HashMap<>();
     List<PairResult<NameRelationResponse>> results = JUDGE.judge(candidates, id -> {
       NameUsage u = byId.get(Integer.valueOf(id));
@@ -244,13 +241,9 @@ public class NameRelationCleanupService {
 
   /** The ids of the subtree of rootId (itself included) plus the synonyms of those ids. */
   private Set<Integer> subtreeWithSynonyms(int projectId, int rootId) {
-    Set<Integer> subtree = new HashSet<>(usages.findSubtreeIds(projectId, rootId));
+    List<Integer> subtree = usages.findSubtreeIds(projectId, rootId);
     Set<Integer> scope = new HashSet<>(subtree);
-    for (SynAccLink link : synonymAccepted.findAllLinks(projectId)) {
-      if (subtree.contains(link.acceptedId())) {
-        scope.add(link.synonymId());
-      }
-    }
+    scope.addAll(synonymAccepted.synonymIdsForAccepted(projectId, subtree));
     return scope;
   }
 

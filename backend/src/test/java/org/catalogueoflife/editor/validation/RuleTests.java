@@ -32,6 +32,8 @@ import org.catalogueoflife.editor.validation.rules.SynonymOfNonAcceptedRule;
 import org.catalogueoflife.editor.validation.rules.SynonymWithoutAcceptedRule;
 import org.catalogueoflife.editor.validation.rules.UnparsableNameRule;
 import org.catalogueoflife.editor.validation.rules.YearVsReferenceRule;
+import org.gbif.nameparser.api.NameType;
+import org.gbif.nameparser.api.NomCode;
 import org.junit.jupiter.api.Test;
 
 // Plain unit tests (no Spring, no DB) for the Task-1 starter rules: each RuleContext is hand-built
@@ -73,6 +75,14 @@ class RuleTests {
     assertThat(finding.get().rule()).isEqualTo("unparsable_name");
     assertThat(finding.get().severity()).isEqualTo(Severity.WARNING);
     assertThat(finding.get().message()).contains("NONE");
+  }
+
+  @Test
+  void unparsableNameRuleFindsInformalNames() {
+    NameUsage u = usage(); // Felis sp. "Bornean form"
+    u.setParseState("COMPLETE");
+    u.setNameType(NameType.INFORMAL);
+    assertThat(new UnparsableNameRule().evaluate(new RuleContext(u, 0, null, 0))).isPresent();
   }
 
   @Test
@@ -294,6 +304,41 @@ class RuleTests {
         .evaluate(new RuleContext(u, 0, null, 0, null, null, null, null, 0))).isEmpty();
   }
 
+  @Test
+  void genusYearAfterSpeciesAllowsNamesDescribedInAnotherGenus() {
+    GenusYearAfterSpeciesRule rule = new GenusYearAfterSpeciesRule();
+    NameUsage lion = new NameUsage(); // Panthera Oken, 1816 / Panthera leo (Linnaeus, 1758)
+    lion.setStatus(Status.ACCEPTED);
+    lion.setPublishedInYear(1758);
+    lion.setBasionymAuthorship("Linnaeus");
+    RuleContext ctx = new RuleContext(lion, 0, null, 0, null, null, 1816, null, 0);
+    assertThat(rule.evaluate(ctx.withNomCode(NomCode.ZOOLOGICAL))).isEmpty();
+    assertThat(rule.evaluate(ctx)).as("no code set").isEmpty();
+
+    NameUsage combination = new NameUsage(); // Abies alba (L.) Mill., 1768: the combination's own year
+    combination.setStatus(Status.ACCEPTED);
+    combination.setPublishedInYear(1768);
+    combination.setBasionymAuthorship("L.");
+    combination.setCombinationAuthorship("Mill.");
+    assertThat(rule.evaluate(new RuleContext(combination, 0, null, 0, null, null, 1800, null, 0)
+        .withNomCode(NomCode.BOTANICAL))).isPresent();
+  }
+
+  @Test
+  void genusYearAfterSpeciesSkipsNamesWithTheAuthorOfTheirSpecies() {
+    NameUsage nominotypical = new NameUsage(); // Lynx Kerr, 1792 / Lynx lynx lynx, of 1758
+    nominotypical.setStatus(Status.ACCEPTED);
+    nominotypical.setPublishedInYear(1758);
+    nominotypical.setSpecificEpithet("lynx");
+    nominotypical.setInfraspecificEpithet("lynx");
+    RuleContext ctx = new RuleContext(nominotypical, 0, null, 0, null, null, 1792, null, 0)
+        .withNomCode(NomCode.ZOOLOGICAL);
+    assertThat(new GenusYearAfterSpeciesRule().evaluate(ctx)).isEmpty();
+
+    nominotypical.setAuthorship("Kerr, 1758");
+    assertThat(new GenusYearAfterSpeciesRule().evaluate(ctx)).as("an author of its own").isPresent();
+  }
+
   // --- SynonymOfNonAcceptedRule ---
 
   @Test
@@ -483,14 +528,28 @@ class RuleTests {
 
   @Test
   void superfluousAuthorshipFlagsAnAutonymCarryingAnAuthor() {
-    NameUsage autonym = new NameUsage(); // "Panthera leo leo" -- infra == specific epithet
-    autonym.setRank("subspecies");
-    autonym.setSpecificEpithet("leo");
-    autonym.setInfraspecificEpithet("leo");
-    autonym.setAuthorship("Linnaeus, 1758");
-    Optional<Finding> f = new SuperfluousAuthorshipRule().evaluate(ctx(autonym));
+    NameUsage autonym = new NameUsage(); // "Poa annua var. annua" -- infra == specific epithet
+    autonym.setRank("variety");
+    autonym.setSpecificEpithet("annua");
+    autonym.setInfraspecificEpithet("annua");
+    autonym.setAuthorship("L.");
+    Optional<Finding> f =
+        new SuperfluousAuthorshipRule().evaluate(ctx(autonym).withNomCode(NomCode.BOTANICAL));
     assertThat(f).isPresent();
     assertThat(f.get().rule()).isEqualTo("superfluous_authorship");
+  }
+
+  @Test
+  void superfluousAuthorshipIsNoMatterOfTheZoologicalCode() {
+    NameUsage nominotypical = new NameUsage(); // Panthera leo leo (Linnaeus, 1758), ICZN Art. 47.1
+    nominotypical.setRank("subspecies");
+    nominotypical.setSpecificEpithet("leo");
+    nominotypical.setInfraspecificEpithet("leo");
+    nominotypical.setAuthorship("(Linnaeus, 1758)");
+    SuperfluousAuthorshipRule rule = new SuperfluousAuthorshipRule();
+    assertThat(rule.evaluate(ctx(nominotypical).withNomCode(NomCode.ZOOLOGICAL))).isEmpty();
+    assertThat(rule.evaluate(ctx(nominotypical).withNomCode(NomCode.BACTERIAL))).isEmpty();
+    assertThat(rule.evaluate(ctx(nominotypical))).as("no code set").isEmpty();
   }
 
   @Test

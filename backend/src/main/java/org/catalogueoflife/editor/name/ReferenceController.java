@@ -109,7 +109,7 @@ public class ReferenceController {
     return Map.of("count", service.count(uid, pid, q, yearFrom, yearTo));
   }
 
-  // Streams ALL references matching the current q/yearFrom/yearTo filters (no pagination) as a TSV
+  // Sends ALL references matching the current q/yearFrom/yearTo filters (no pagination) as a TSV
   // attachment -- the "Download TSV" action on the References page. Any project member (read).
   @GetMapping("/export.tsv")
   public void exportTsv(@PathVariable int pid,
@@ -118,11 +118,8 @@ public class ReferenceController {
       @RequestParam(required = false) Integer yearTo,
       HttpServletResponse response) throws IOException {
     int uid = currentUser.require().getId();
-    List<Reference> rows = service.exportRows(uid, pid, q, yearFrom, yearTo);
-    response.setContentType("text/tab-separated-values;charset=UTF-8");
-    response.setHeader("Content-Disposition",
-        "attachment; filename=\"project-" + pid + "-references.tsv\"");
-    SearchTsv.writeReferences(response.getOutputStream(), rows);
+    SearchTsv.send(service.exportTsv(uid, pid, q, yearFrom, yearTo),
+        "project-" + pid + "-references.tsv", response);
   }
 
   @PostMapping

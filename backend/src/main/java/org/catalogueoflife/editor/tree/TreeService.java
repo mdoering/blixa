@@ -1,7 +1,8 @@
 package org.catalogueoflife.editor.tree;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -70,19 +71,21 @@ public class TreeService {
   public SimpleTreeNode buildSubtree(int actorId, int projectId, int rootId) {
     projects.requireRole(actorId, projectId);
     List<SubtreeRow> rows = tree.subtreeUsages(projectId, rootId);
-    Map<Integer, SimpleTreeNode> byId = new LinkedHashMap<>();
+    Map<Integer, List<SubtreeRow>> synonyms = new HashMap<>();
+    for (SubtreeRow s : tree.synonymsOf(projectId, rows.stream().map(SubtreeRow::id).toList())) {
+      synonyms.computeIfAbsent(s.parentId(), k -> new ArrayList<>()).add(s);
+    }
+    Map<Integer, Set<Integer>> groups = homotypicGroups(projectId);
+    Map<Integer, SimpleTreeNode> byId = new HashMap<>();
     SimpleTreeNode root = null;
     for (SubtreeRow r : rows) {
       SimpleTreeNode node = new SimpleTreeNode(r.id(), label(r.scientificName(), r.authorship()),
           r.rank(), Boolean.TRUE.equals(r.extinct()), false, false, false);
       byId.put(r.id(), node);
-      List<NameUsage> syns = usages.findSynonymsOfAccepted(projectId, r.id());
-      Set<Integer> homotypic = syns.isEmpty()
-          ? Set.of() : new HashSet<>(synonymy.homotypicClosure(projectId, r.id(), RelTypes.HOMOTYPIC_LABELS));
-      for (NameUsage syn : syns) {
-        node.synonyms.add(new SimpleTreeNode(syn.getId(),
-            label(syn.getScientificName(), syn.getAuthorship()), syn.getRank(),
-            false, false, homotypic.contains(syn.getId()), false));
+      Set<Integer> homotypic = groups.getOrDefault(r.id(), Set.of());
+      for (SubtreeRow syn : synonyms.getOrDefault(r.id(), List.of())) {
+        node.synonyms.add(new SimpleTreeNode(syn.id(), label(syn.scientificName(), syn.authorship()),
+            syn.rank(), false, false, homotypic.contains(syn.id()), false));
       }
       if (r.id() == rootId) {
         root = node;
@@ -96,6 +99,23 @@ public class TreeService {
           "no accepted taxon " + rootId + " in project " + projectId);
     }
     return root;
+  }
+
+  // Every name with a homotypic relation, with the names it is connected to by any chain of them.
+  private Map<Integer, Set<Integer>> homotypicGroups(int projectId) {
+    Map<Integer, Set<Integer>> groups = new HashMap<>();
+    for (SynonymyMapper.HomotypicLink l
+        : synonymy.findHomotypicLinks(projectId, RelTypes.HOMOTYPIC_LABELS)) {
+      Set<Integer> a = groups.computeIfAbsent(l.usageId(), k -> new HashSet<>(Set.of(k)));
+      Set<Integer> b = groups.computeIfAbsent(l.relatedUsageId(), k -> new HashSet<>(Set.of(k)));
+      if (a != b) {
+        Set<Integer> larger = a.size() < b.size() ? b : a;
+        Set<Integer> smaller = larger == a ? b : a;
+        larger.addAll(smaller);
+        smaller.forEach(id -> groups.put(id, larger));
+      }
+    }
+    return groups;
   }
 
   private static String label(String name, String authorship) {

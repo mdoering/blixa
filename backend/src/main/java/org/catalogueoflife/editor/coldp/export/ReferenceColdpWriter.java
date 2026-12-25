@@ -7,13 +7,14 @@ import java.util.List;
 import java.util.Map;
 import life.catalogue.api.model.CslName;
 import life.catalogue.coldp.ColdpTerm;
+import org.apache.ibatis.cursor.Cursor;
 import org.catalogueoflife.editor.coldp.io.ColdpTsv;
 import org.catalogueoflife.editor.name.Reference;
 import org.catalogueoflife.editor.name.ReferenceMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-// Builds Reference.tsv: one row per reference, in ReferenceMapper.findAllByProject's ID order.
+// Builds Reference.tsv: one row per reference, in ID order.
 // Always writes the file, even for a project with zero references (mirrors NameUsageColdpWriter,
 // which always writes NameUsage.tsv regardless of row count) -- an empty Reference.tsv with just a
 // header row is valid ColDP and keeps the archive shape predictable across every export.
@@ -33,10 +34,15 @@ public class ReferenceColdpWriter {
 
   /** Writes {@code dir/Reference.tsv} and returns the number of rows written. */
   public int write(Path dir, int projectId) throws IOException {
-    List<Map<ColdpTerm, String>> rows =
-        references.findAllByProject(projectId).stream().map(this::row).toList();
-    ColdpTsv.writeFile(dir, ColdpTerm.Reference, rows);
-    return rows.size();
+    int rows = 0;
+    try (ColdpTsv.RowWriter writer = new ColdpTsv.RowWriter(dir, ColdpTerm.Reference);
+        Cursor<Reference> all = references.streamByProject(projectId)) {
+      for (Reference r : all) {
+        writer.write(row(r));
+        rows++;
+      }
+    }
+    return rows;
   }
 
   private Map<ColdpTerm, String> row(Reference r) {

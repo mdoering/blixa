@@ -3,9 +3,11 @@ package org.catalogueoflife.editor.coldp.export;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
-import java.util.List;
+import java.util.Iterator;
 import java.util.Map;
+import java.util.function.Function;
 import life.catalogue.coldp.ColdpTerm;
+import org.apache.ibatis.cursor.Cursor;
 import org.catalogueoflife.editor.child.DistributionMapper;
 import org.catalogueoflife.editor.child.EstimateMapper;
 import org.catalogueoflife.editor.child.MediaMapper;
@@ -28,7 +30,7 @@ import org.springframework.stereotype.Component;
 // NameUsage's class doc), the other five (Distribution/VernacularName/Media/SpeciesEstimate/
 // TaxonProperty) key off the TAXON (ColdpTerm.taxonID = the usage id) -- exactly which FK column a
 // file uses is fixed by ColdpTerm.RESOURCES, not a per-writer choice. Each file is written, like
-// Author.tsv (AuthorColdpWriter), only when its findByProject list is non-empty: skipped (not
+// Author.tsv (AuthorColdpWriter), only when the project has any such records: skipped (not
 // header-only) otherwise, so ColdpReader.hasSchema reads false for entity types a project doesn't
 // use at all.
 @Component
@@ -54,31 +56,37 @@ public class ChildColdpWriter {
     this.properties = properties;
   }
 
-  /** Writes each of the 7 child files under {@code dir}, skipping any whose project list is empty. */
+  /** Writes each of the 7 child files under {@code dir}, skipping those the project has no records for. */
   public void write(Path dir, int projectId) throws IOException {
-    writeIfNotEmpty(dir, ColdpTerm.TypeMaterial,
-        typeMaterials.findByProject(projectId), ChildColdpWriter::typeMaterialRow);
-    writeIfNotEmpty(dir, ColdpTerm.Distribution,
-        distributions.findByProject(projectId), ChildColdpWriter::distributionRow);
-    writeIfNotEmpty(dir, ColdpTerm.VernacularName,
-        vernaculars.findByProject(projectId), ChildColdpWriter::vernacularRow);
-    writeIfNotEmpty(dir, ColdpTerm.Media,
-        media.findByProject(projectId), ChildColdpWriter::mediaRow);
-    writeIfNotEmpty(dir, ColdpTerm.SpeciesEstimate,
-        estimates.findByProject(projectId), ChildColdpWriter::estimateRow);
-    writeIfNotEmpty(dir, ColdpTerm.NameRelation,
-        nameRelations.findByProject(projectId), ChildColdpWriter::nameRelationRow);
-    writeIfNotEmpty(dir, ColdpTerm.TaxonProperty,
-        properties.findByProject(projectId), ChildColdpWriter::propertyRow);
+    writeAny(dir, ColdpTerm.TypeMaterial,
+        typeMaterials.streamByProject(projectId), ChildColdpWriter::typeMaterialRow);
+    writeAny(dir, ColdpTerm.Distribution,
+        distributions.streamByProject(projectId), ChildColdpWriter::distributionRow);
+    writeAny(dir, ColdpTerm.VernacularName,
+        vernaculars.streamByProject(projectId), ChildColdpWriter::vernacularRow);
+    writeAny(dir, ColdpTerm.Media,
+        media.streamByProject(projectId), ChildColdpWriter::mediaRow);
+    writeAny(dir, ColdpTerm.SpeciesEstimate,
+        estimates.streamByProject(projectId), ChildColdpWriter::estimateRow);
+    writeAny(dir, ColdpTerm.NameRelation,
+        nameRelations.streamByProject(projectId), ChildColdpWriter::nameRelationRow);
+    writeAny(dir, ColdpTerm.TaxonProperty,
+        properties.streamByProject(projectId), ChildColdpWriter::propertyRow);
   }
 
-  private static <T> void writeIfNotEmpty(Path dir, ColdpTerm fileTerm, List<T> entities,
-      java.util.function.Function<T, Map<ColdpTerm, String>> toRow) throws IOException {
-    if (entities.isEmpty()) {
-      return;
+  private static <T> void writeAny(Path dir, ColdpTerm fileTerm, Cursor<T> entities,
+      Function<T, Map<ColdpTerm, String>> toRow) throws IOException {
+    try (entities) {
+      Iterator<T> all = entities.iterator();
+      if (!all.hasNext()) {
+        return;
+      }
+      try (ColdpTsv.RowWriter writer = new ColdpTsv.RowWriter(dir, fileTerm)) {
+        while (all.hasNext()) {
+          writer.write(toRow.apply(all.next()));
+        }
+      }
     }
-    List<Map<ColdpTerm, String>> rows = entities.stream().map(toRow).toList();
-    ColdpTsv.writeFile(dir, fileTerm, rows);
   }
 
   // nameID: TypeMaterial attaches to a NAME, not a taxon (see ColdpTerm.RESOURCES.get(TypeMaterial)).
