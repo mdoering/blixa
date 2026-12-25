@@ -18,7 +18,7 @@
   <properties>
     <java.version>25</java.version>
     <mybatis-starter.version>4.0.1</mybatis-starter.version>
-    <clb.version>1.7.0-SNAPSHOT</clb.version>
+    <clb.version>1.7.0</clb.version>
   </properties>
 
   <!-- The CLB modules and the name parser pair they are built with come from the backend's BOM, so moving to another
@@ -227,6 +227,49 @@
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+      <!-- The CLB api reads its data files (geological times, languages, author abbreviations) through the system class
+           loader. That one can't look into the libraries of an executable Spring Boot jar, so these files are added to the
+           top level of the jar too, once spring-boot-maven-plugin has built it. PackagedJarIT checks that. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>clb-data-files</id>
+            <phase>prepare-package</phase>
+            <goals>
+              <goal>unpack-dependencies</goal>
+            </goals>
+            <configuration>
+              <includeGroupIds>org.catalogueoflife</includeGroupIds>
+              <includeArtifactIds>api</includeArtifactIds>
+              <excludes>**/*.class,META-INF/**</excludes>
+              <outputDirectory>${project.build.directory}/clb-data-files</outputDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-antrun-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>clb-data-files</id>
+            <phase>package</phase>
+            <goals>
+              <goal>run</goal>
+            </goals>
+            <configuration>
+              <target>
+                <!-- keepcompression: Spring Boot needs the libraries in the jar uncompressed -->
+                <jar destfile="${project.build.directory}/${project.build.finalName}.jar" update="true" keepcompression="true">
+                  <fileset dir="${project.build.directory}/clb-data-files"/>
+                </jar>
+              </target>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
