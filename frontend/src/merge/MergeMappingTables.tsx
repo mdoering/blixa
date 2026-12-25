@@ -14,6 +14,7 @@ import {
 import { searchUsages } from '../api/usages';
 import { listReferences } from '../api/references';
 import { messageFor } from '../api/client';
+import { statusMeta } from '../names/statusMeta';
 
 export interface MergeMappingTablesProps {
   targetId: number;
@@ -57,10 +58,34 @@ const CATEGORY_COLORS: Record<MergeCategory, string> = {
 const CONFIRMABLE: MergeCategory[] = ['POSSIBLE_HOMONYM', 'POSSIBLE_FUZZY', 'POSSIBLE'];
 
 // A curator's queued-but-not-yet-saved override, extended with the re-pointed target's display
-// label (client-only -- stripped before the PUT, see save() below) so the row can preview the
-// queued change without waiting for a save + refetch round-trip.
+// label and status (client-only -- stripped before the PUT, see save() below) so the row can preview
+// the queued change without waiting for a save + refetch round-trip.
 interface PendingOverride extends MergeOverride {
   targetLabel?: string | null;
+  targetStatus?: string | null;
+}
+
+// The chips above the table: everything, one category, or the matched names whose status is not the
+// same in both projects.
+type Filter = MergeCategory | 'ALL' | 'STATUS_DIFFERS';
+
+// One side of a match: its label and, for a name, its taxonomic status. `differs` highlights it.
+function Side({ label, status, differs }: { label: string; status?: string | null; differs?: boolean }) {
+  return (
+    <Group gap={6} wrap="nowrap">
+      <Text size="sm">{label}</Text>
+      {status && (
+        <Badge
+          size="xs"
+          variant={differs ? 'filled' : 'light'}
+          color={differs ? 'orange' : statusMeta(status).color}
+          style={{ flexShrink: 0 }}
+        >
+          {statusMeta(status).label}
+        </Badge>
+      )}
+    </Group>
+  );
 }
 
 function overrideKey(entity: Entity, sourceId: string): string {
@@ -95,9 +120,11 @@ export default function MergeMappingTables({ targetId, runId }: MergeMappingTabl
       putMergeOverrides(
         targetId,
         runId,
-        // targetLabel is a display-only convenience for the pending-row preview -- not part of the
-        // wire MergeOverride shape, so it's stripped before the PUT.
-        Object.values(pending).map(({ targetLabel: _targetLabel, ...o }) => o),
+        // targetLabel/targetStatus are a display-only convenience for the pending-row preview -- not
+        // part of the wire MergeOverride shape, so they're stripped before the PUT.
+        Object.values(pending).map(
+          ({ targetLabel: _targetLabel, targetStatus: _targetStatus, ...o }) => o,
+        ),
       ),
     onSuccess: (updatedRun) => {
       setPending({});
@@ -190,12 +217,21 @@ function MappingTable({
   onAddOverride,
   onRemoveOverride,
 }: MappingTableProps) {
-  const [category, setCategory] = useState<MergeCategory | null>(null);
+  const [filter, setFilter] = useState<Filter>('ALL');
   const [pickerFor, setPickerFor] = useState<MappingRow | null>(null);
 
   const { data, isLoading, isFetching } = useQuery({
-    queryKey: ['mergeMapping', targetId, runId, entity, category],
-    queryFn: () => getMergeMapping(targetId, runId, entity, category ?? undefined, 0, PAGE_SIZE),
+    queryKey: ['mergeMapping', targetId, runId, entity, filter],
+    queryFn: () =>
+      getMergeMapping(
+        targetId,
+        runId,
+        entity,
+        filter === 'ALL' || filter === 'STATUS_DIFFERS' ? undefined : filter,
+        0,
+        PAGE_SIZE,
+        filter === 'STATUS_DIFFERS',
+      ),
   });
 
   const columns = useMemo<MRT_ColumnDef<MappingRow>[]>(
@@ -203,7 +239,12 @@ function MappingTable({
       {
         accessorKey: 'sourceLabel',
         header: 'Source',
-        Cell: ({ row }) => row.original.sourceLabel ?? row.original.sourceId,
+        Cell: ({ row }) => (
+          <Side
+            label={row.original.sourceLabel ?? row.original.sourceId}
+            status={row.original.sourceStatus}
+          />
+        ),
       },
       {
         id: 'category',
@@ -229,9 +270,15 @@ function MappingTable({
         id: 'target',
         header: 'Target',
         Cell: ({ row }) => {
-          const p = pending[overrideKey(entity, row.original.sourceId)];
-          if (p) return p.category === 'NEW' ? '—' : (p.targetLabel ?? p.targetId ?? '—');
-          return row.original.targetLabel ?? row.original.targetId ?? '—';
+          const target = pending[overrideKey(entity, row.original.sourceId)] ?? row.original;
+          if (target.targetId == null) return '—';
+          return (
+            <Side
+              label={target.targetLabel ?? target.targetId}
+              status={target.targetStatus}
+              differs={target.targetStatus !== row.original.sourceStatus}
+            />
+          );
         },
       },
       {
@@ -274,6 +321,7 @@ function MappingTable({
                       category: 'MATCHED',
                       targetId: original.targetId,
                       targetLabel: original.targetLabel,
+                      targetStatus: original.targetStatus,
                     })
                   }
                 >
@@ -321,8 +369,8 @@ function MappingTable({
   return (
     <Stack gap="xs">
       <Chip.Group
-        value={category ?? 'ALL'}
-        onChange={(v) => setCategory(v === 'ALL' ? null : (v as MergeCategory))}
+        value={filter}
+        onChange={(v) => setFilter(v as Filter)}
       >
         <Group gap={6}>
           <Chip value="ALL" size="xs">
@@ -333,6 +381,11 @@ function MappingTable({
               {CATEGORY_LABELS[c]}
             </Chip>
           ))}
+          {entity === 'name' && (
+            <Chip value="STATUS_DIFFERS" size="xs">
+              Status differs
+            </Chip>
+          )}
         </Group>
       </Chip.Group>
       <MantineReactTable table={table} />
@@ -341,13 +394,14 @@ function MappingTable({
           entity={entity}
           targetId={targetId}
           onClose={() => setPickerFor(null)}
-          onPick={(id, label) => {
+          onPick={(id, label, status) => {
             onAddOverride({
               entity,
               sourceId: pickerFor.sourceId,
               category: 'MATCHED',
               targetId: id,
               targetLabel: label,
+              targetStatus: status,
             });
             setPickerFor(null);
           }}
@@ -375,7 +429,7 @@ function TargetPicker({
   entity: Entity;
   targetId: number;
   onClose: () => void;
-  onPick: (id: string, label: string) => void;
+  onPick: (id: string, label: string, status: string | null) => void;
 }) {
   const [q, setQ] = useState('');
   const [debouncedQ] = useDebouncedValue(q, 300);
@@ -391,10 +445,18 @@ function TargetPicker({
     enabled: entity === 'reference',
   });
 
-  const results: { id: string; label: string }[] =
+  const results: { id: string; label: string; status: string | null }[] =
     entity === 'name'
-      ? (usagePage?.items ?? []).map((u) => ({ id: String(u.id), label: nameLabel(u) }))
-      : (refs ?? []).map((r) => ({ id: String(r.id), label: r.citation ?? `#${r.id}` }));
+      ? (usagePage?.items ?? []).map((u) => ({
+          id: String(u.id),
+          label: nameLabel(u),
+          status: u.status,
+        }))
+      : (refs ?? []).map((r) => ({
+          id: String(r.id),
+          label: r.citation ?? `#${r.id}`,
+          status: null,
+        }));
 
   return (
     <Modal opened onClose={onClose} title={`Pick a target ${entity}`} size="sm">
@@ -416,9 +478,9 @@ function TargetPicker({
               key={r.id}
               variant="subtle"
               justify="flex-start"
-              onClick={() => onPick(r.id, r.label)}
+              onClick={() => onPick(r.id, r.label, r.status)}
             >
-              {r.label}
+              <Side label={r.label} status={r.status} />
             </Button>
           ))}
         </Stack>

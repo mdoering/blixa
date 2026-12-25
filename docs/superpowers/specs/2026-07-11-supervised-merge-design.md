@@ -45,6 +45,8 @@ Canonical key = GBIF name-parser `canonicalComplete` (author-stripped canonical)
   name) → review.
 - **POSSIBLE_FUZZY** — pg_trgm `similarity(scientific_name)` above a threshold → review.
 - **NEW** — no candidate.
+A misapplied name is a different usage of the name, so it only matches another misapplied name; next to
+an accepted name or synonym of the same spelling it is a POSSIBLE_HOMONYM.
 Only MATCHED auto-applies; POSSIBLE_* default to NEW but are surfaced **prominently** (so near-duplicates
 aren't silently added).
 
@@ -102,6 +104,13 @@ Order (mirrors import's references-before-names):
    - **Classification insertion** — new accepted names attach at their **nearest matched ancestor** in the
      target tree (inserted **top-down**: a new species under a matched genus, a new genus under a matched
      family, …). A new branch with **no** matched ancestor → a new **root**, flagged in the plan.
+   - **Status differs** (2026-12-25) — a match may have another status in the target, and the target's
+     status always wins. What the source attaches to that name goes to the taxon it stands for in the
+     target: a synonym stands for its accepted name if it has exactly one; an unassessed taxon can hold
+     no accepted child, so its nearest accepted ancestor does; a misapplied name stands for nothing.
+     Failing that, a new taxon goes to the nearest source ancestor that stands for one. A name that is a
+     taxon in the target gets no synonym link. The plan counts these matches (`statusDiffers`), the
+     mapping can be filtered to them, and every redirected record is an issue of the run.
    - **Synonyms** — a source synonym of a matched accepted → added to that target accepted if not already
      present; a matched synonym → per mode.
    - **Child entities** (distribution/vernacular/media/estimate/property/type-material/name-relation):

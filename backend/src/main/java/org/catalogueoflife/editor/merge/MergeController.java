@@ -75,9 +75,10 @@ public class MergeController {
   @GetMapping("/{runId}/mapping")
   public List<MappingRow> mapping(@PathVariable int targetId, @PathVariable long runId,
       @RequestParam String entity, @RequestParam(required = false) String category,
+      @RequestParam(defaultValue = "false") boolean statusDiffers,
       @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
     int uid = currentUser.require().getId();
-    return service.getMapping(uid, targetId, runId, entity, category, page, size);
+    return service.getMapping(uid, targetId, runId, entity, category, statusDiffers, page, size);
   }
 
   @PutMapping("/{runId}/overrides")

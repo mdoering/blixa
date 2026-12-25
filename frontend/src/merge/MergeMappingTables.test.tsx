@@ -95,6 +95,33 @@ test('selecting a category chip refetches the Names tab with that category', asy
   expect(screen.getByText('Aus bus Linnaeus, 1758 (species)')).toBeInTheDocument();
 });
 
+test('names show the status of both sides, and a chip filters to those that differ', async () => {
+  const rows = [
+    { ...nameRows[0], sourceStatus: 'ACCEPTED', targetStatus: 'SYNONYM' },
+    { ...nameRows[2], sourceStatus: 'UNASSESSED', targetStatus: null },
+  ];
+  server.use(
+    http.get('/api/projects/5/merge/100/mapping', ({ request }) =>
+      HttpResponse.json(
+        new URL(request.url).searchParams.get('statusDiffers') === 'true' ? rows.slice(0, 1) : rows,
+      ),
+    ),
+  );
+  renderWithProviders(<MergeMappingTables targetId={5} runId={100} />);
+
+  const matched = (await screen.findByText('Aus bus Linnaeus, 1758 (species)')).closest('tr')!;
+  expect(within(matched).getByText('Accepted')).toBeInTheDocument();
+  expect(within(matched).getByText('Synonym')).toBeInTheDocument();
+  expect(screen.getByText('Unassessed')).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('radio', { name: 'Status differs' }));
+  await waitFor(() => expect(screen.queryByText('Eus fus (species)')).not.toBeInTheDocument());
+  expect(screen.getByText('Aus bus Linnaeus, 1758 (species)')).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('tab', { name: 'References' }));
+  expect(screen.queryByRole('radio', { name: 'Status differs' })).not.toBeInTheDocument();
+});
+
 test('rejecting a MATCHED name queues + saves a NEW override with targetId cleared', async () => {
   let overrideBody: unknown = null;
   server.use(

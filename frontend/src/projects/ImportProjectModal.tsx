@@ -168,7 +168,7 @@ export default function ImportProjectModal({ opened, onClose }: ImportProjectMod
                 <Text size="sm" c="dimmed">
                   {run.issues.length} issue{run.issues.length === 1 ? '' : 's'}
                 </Text>
-                <List size="sm">
+                <List size="sm" styles={{ itemWrapper: { display: 'inline' } }}>
                   {run.issues.map((issue, i) => (
                     <List.Item key={i}>
                       {issue.entity}: {issue.message}

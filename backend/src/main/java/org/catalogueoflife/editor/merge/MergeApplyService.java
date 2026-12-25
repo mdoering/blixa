@@ -102,7 +102,10 @@ import tools.jackson.databind.ObjectMapper;
 // Status is deliberately never flipped for a matched record by this class, in any mode: an
 // ACCEPTED<->non-accepted change is a demote/promote with classification/synonym_accepted
 // implications this narrow scalar reconciliation cannot safely orchestrate. A differing source
-// status is only ever surfaced as a MergeIssue for the curator to resolve by hand.
+// status is only ever surfaced as a MergeIssue for the curator to resolve by hand, and everything
+// that attaches to the matched name follows the TARGET's status: MergePlacement finds the parent of
+// a new taxon and the accepted name of a synonym, and a name that is a taxon in the target never
+// gets a synonym link.
 @Service
 public class MergeApplyService {
 
@@ -299,7 +302,7 @@ public class MergeApplyService {
     Map<String, Integer> refIdMap = new HashMap<>();
     Map<String, Integer> usageIdMap = new HashMap<>();
     Set<String> matchedSrcIds = new HashSet<>();
-    Set<Integer> acceptedTargetIds = new HashSet<>();
+    Set<Integer> taxonTargetIds = new HashSet<>();
 
     List<Reference> sourceRefs = references.findAllByProject(sourceId);
     runInBatches(sourceRefs, batch -> {
@@ -309,13 +312,15 @@ public class MergeApplyService {
     });
 
     List<NameUsage> sourceUsages = usages.findAllByProject(sourceId);
+    MergePlacement placement = new MergePlacement(targetId, usages, synonymAccepted, sourceUsages, usageIdMap);
     List<Pending> pending = new ArrayList<>();
     runInBatches(sourceUsages, batch -> {
       for (NameUsage src : batch) {
         Pending p = applyOneUsagePass1(targetId, userId, mode, targetNomCode, namePlan, refIdMap,
-            usageIdMap, matchedSrcIds, acceptedTargetIds, issues, src);
+            usageIdMap, matchedSrcIds, taxonTargetIds, issues, src);
         if (p != null) {
           pending.add(p);
+          placement.added(p.target());
         }
       }
     });
@@ -323,14 +328,14 @@ public class MergeApplyService {
     Map<Integer, List<Integer>> sourceSynonymLinks = synonymAcceptedLinks(sourceId);
     runInBatches(pending, batch -> {
       for (Pending p : batch) {
-        applyOneUsagePass2(targetId, userId, usageIdMap, sourceSynonymLinks, issues, p);
+        applyOneUsagePass2(targetId, userId, placement, sourceSynonymLinks, issues, p);
       }
     });
 
     if (mode != Mode.NEW_ONLY) {
       runInBatches(sourceUsages, batch -> {
         for (NameUsage src : batch) {
-          applyOneMatchedSynonymLinks(targetId, matchedSrcIds, usageIdMap, sourceSynonymLinks, issues, src);
+          applyOneMatchedSynonymLinks(targetId, matchedSrcIds, placement, sourceSynonymLinks, issues, src);
         }
       });
     }
@@ -339,7 +344,7 @@ public class MergeApplyService {
     runInBatches(childWork, batch -> {
       for (ChildWorkItem w : batch) {
         applyOneChildTypeForUsage(w.ops(), sourceId, targetId, userId, mode, w.srcUsageIdStr(),
-            w.targetUsageId(), w.matched(), refIdMap, usageIdMap, acceptedTargetIds, issues);
+            w.targetUsageId(), w.matched(), refIdMap, usageIdMap, taxonTargetIds, issues);
       }
     });
 
@@ -370,13 +375,13 @@ public class MergeApplyService {
     Map<String, Integer> refIdMap = new HashMap<>();
     Map<String, Integer> usageIdMap = new HashMap<>();
     Set<String> matchedSrcIds = new HashSet<>();
-    Set<Integer> acceptedTargetIds = new HashSet<>();
+    Set<Integer> taxonTargetIds = new HashSet<>();
 
     applyReferences(sourceId, targetId, userId, mode, refPlan, refIdMap, issues);
     applyNameUsages(sourceId, targetId, userId, mode, targetNomCode, namePlan, refIdMap, usageIdMap,
-        matchedSrcIds, acceptedTargetIds, issues);
+        matchedSrcIds, taxonTargetIds, issues);
     applyChildEntities(sourceId, targetId, userId, mode, usageIdMap, matchedSrcIds, refIdMap,
-        acceptedTargetIds, issues);
+        taxonTargetIds, issues);
 
     return issues;
   }
@@ -560,24 +565,26 @@ public class MergeApplyService {
 
   private void applyNameUsages(int sourceId, int targetId, int userId, Mode mode, NomCode targetNomCode,
       Map<String, Candidate> namePlan, Map<String, Integer> refIdMap, Map<String, Integer> usageIdMap,
-      Set<String> matchedSrcIds, Set<Integer> acceptedTargetIds, List<MergeIssue> issues) {
+      Set<String> matchedSrcIds, Set<Integer> taxonTargetIds, List<MergeIssue> issues) {
     List<NameUsage> sourceUsages = usages.findAllByProject(sourceId);
     Map<Integer, List<Integer>> sourceSynonymLinks = synonymAcceptedLinks(sourceId);
+    MergePlacement placement = new MergePlacement(targetId, usages, synonymAccepted, sourceUsages, usageIdMap);
 
     List<Pending> pending = new ArrayList<>();
     for (NameUsage src : sourceUsages) {
       Pending p = applyOneUsagePass1(targetId, userId, mode, targetNomCode, namePlan, refIdMap,
-          usageIdMap, matchedSrcIds, acceptedTargetIds, issues, src);
+          usageIdMap, matchedSrcIds, taxonTargetIds, issues, src);
       if (p != null) {
         pending.add(p);
+        placement.added(p.target());
       }
     }
     for (Pending p : pending) {
-      applyOneUsagePass2(targetId, userId, usageIdMap, sourceSynonymLinks, issues, p);
+      applyOneUsagePass2(targetId, userId, placement, sourceSynonymLinks, issues, p);
     }
     if (mode != Mode.NEW_ONLY) {
       for (NameUsage src : sourceUsages) {
-        applyOneMatchedSynonymLinks(targetId, matchedSrcIds, usageIdMap, sourceSynonymLinks, issues, src);
+        applyOneMatchedSynonymLinks(targetId, matchedSrcIds, placement, sourceSynonymLinks, issues, src);
       }
     }
   }
@@ -593,7 +600,7 @@ public class MergeApplyService {
   // synonym-accepted target naturally falls back to its own "not resolved"/"unanchored" issue.
   private Pending applyOneUsagePass1(int targetId, int userId, Mode mode, NomCode targetNomCode,
       Map<String, Candidate> namePlan, Map<String, Integer> refIdMap, Map<String, Integer> usageIdMap,
-      Set<String> matchedSrcIds, Set<Integer> acceptedTargetIds, List<MergeIssue> issues, NameUsage src) {
+      Set<String> matchedSrcIds, Set<Integer> taxonTargetIds, List<MergeIssue> issues, NameUsage src) {
     String srcId = String.valueOf(src.getId());
     Candidate c = namePlan.get(srcId);
     if (c == null) {
@@ -615,15 +622,15 @@ public class MergeApplyService {
         // provenance CURIE, no relation/child addition -- reconcileMatchedUsage is simply never
         // called).
         reconcileMatchedUsage(targetId, targetUsageId, src, mode, userId, targetNomCode, refIdMap,
-            acceptedTargetIds, issues);
+            taxonTargetIds, issues);
       }
       return null;
     } else {
       NameUsage tgt = buildNewUsage(src, targetId, userId, srcId, refIdMap, targetNomCode, issues);
       tgt.setId(idSeq.allocate(targetId, NAME_USAGE_ENTITY));
       usages.insert(tgt);
-      if (tgt.getStatus() == Status.ACCEPTED) {
-        acceptedTargetIds.add(tgt.getId());
+      if (tgt.getStatus().isTaxon()) {
+        taxonTargetIds.add(tgt.getId());
         if (hasTaxonInfo(tgt)) {
           taxonInfo.upsert(targetId, tgt.getId(), tgt.getExtinct(), tgt.getEnvironment(),
               tgt.getTemporalRangeStart(), tgt.getTemporalRangeEnd());
@@ -634,70 +641,78 @@ public class MergeApplyService {
     }
   }
 
-  // Pass 2 for one NEW (pending) usage: resolves parent_id (or, for a non-accepted usage, its
-  // synonym_accepted link(s)) now that usageIdMap covers every source usage. Basionym rides along
-  // as a name_relation, already copied by nameRelationOps -- nothing to resolve here. Unchanged
-  // from Task 6 -- MATCHED usages never reach Pass 2 (applyOneUsagePass1 returns null for them).
-  private void applyOneUsagePass2(int targetId, int userId, Map<String, Integer> usageIdMap,
+  // Pass 2 for one NEW (pending) usage: resolves parent_id for a taxon, or the synonym_accepted
+  // link(s) for a synonym/misapplied name, now that usageIdMap covers every source usage. Where the
+  // source's own parent or accepted name can't be used because of its status in the target,
+  // MergePlacement finds the taxon that stands in for it, and an issue says so. Basionym rides along
+  // as a name_relation, already copied by nameRelationOps -- nothing to resolve here. MATCHED usages
+  // never reach Pass 2 (applyOneUsagePass1 returns null for them).
+  private void applyOneUsagePass2(int targetId, int userId, MergePlacement placement,
       Map<Integer, List<Integer>> sourceSynonymLinks, List<MergeIssue> issues, Pending p) {
     NameUsage src = p.source();
     NameUsage tgt = p.target();
 
-    if (tgt.getStatus() == Status.ACCEPTED) {
-      Integer parentNewId = src.getParentId() == null ? null
-          : usageIdMap.get(String.valueOf(src.getParentId()));
-      if (src.getParentId() != null && parentNewId == null) {
+    if (tgt.getStatus().isTaxon()) {
+      Integer srcParentId = src.getParentId();
+      NameUsage parent = srcParentId == null ? null : placement.parentFor(src);
+      if (srcParentId != null && parent == null) {
         issues.add(new MergeIssue("name_usage", String.valueOf(src.getId()),
-            "unanchored: " + tgt.getScientificName()));
+            "unanchored: " + tgt.getScientificName() + ", " + placement.reason(srcParentId)));
+      } else if (parent != null && parent != placement.counterpart(srcParentId)) {
+        issues.add(new MergeIssue("name_usage", String.valueOf(src.getId()), tgt.getScientificName()
+            + " placed under " + parent.getScientificName() + ": " + placement.reason(srcParentId)));
       }
-      usages.updateHierarchy(targetId, tgt.getId(), parentNewId, userId);
+      usages.updateHierarchy(targetId, tgt.getId(), parent == null ? null : parent.getId(), userId);
     } else {
       usages.updateHierarchy(targetId, tgt.getId(), null, userId);
-      int ordinal = 0;
-      for (Integer acceptedSrcId : sourceSynonymLinks.getOrDefault(src.getId(), List.of())) {
-        Integer acceptedNewId = usageIdMap.get(String.valueOf(acceptedSrcId));
-        if (acceptedNewId == null) {
-          issues.add(new MergeIssue("name_usage", String.valueOf(src.getId()),
-              "synonym_accepted target " + acceptedSrcId + " not found"));
-          continue;
-        }
-        synonymAccepted.link(targetId, tgt.getId(), acceptedNewId, ordinal++);
-      }
+      linkToAccepted(targetId, tgt, placement, sourceSynonymLinks, issues, src);
     }
   }
 
-  // Reconciles a MATCHED synonym/misapplied/unassessed usage's synonym_accepted links: for each of
-  // the source's own accepted targets that resolves in usageIdMap (matched-or-new), ensures a
-  // matching target-side link exists -- link()'s ON CONFLICT DO NOTHING makes this naturally
-  // idempotent (dedup for free; already-present links are simply a no-op). Only called for
-  // mode != NEW_ONLY (see applyNameUsages) -- a matched synonym gaining a link to a brand-new
-  // accepted usage is exactly the "add missing relations" half of FILL_GAPS/OVERWRITE. Runs AFTER
-  // Pass 2 (not folded into Pass 1) because a matched synonym's accepted target may itself be a NEW
-  // usage not yet inserted when Pass 1 visits this row.
+  // Reconciles a MATCHED synonym/misapplied name's synonym_accepted links: adds the source's links
+  // that the target doesn't have yet. Only called for mode != NEW_ONLY (see applyNameUsages) -- a
+  // matched synonym gaining a link to a brand-new accepted usage is exactly the "add missing
+  // relations" half of FILL_GAPS/OVERWRITE. Runs AFTER Pass 2 (not folded into Pass 1) because a
+  // matched synonym's accepted target may itself be a NEW usage not yet inserted when Pass 1 visits
+  // this row. A name that is a taxon in the target stays one and gets no link: it would be accepted
+  // and a synonym at once. reconcileMatchedUsage has already reported the differing status.
   private void applyOneMatchedSynonymLinks(int targetId, Set<String> matchedSrcIds,
-      Map<String, Integer> usageIdMap, Map<Integer, List<Integer>> sourceSynonymLinks,
+      MergePlacement placement, Map<Integer, List<Integer>> sourceSynonymLinks,
       List<MergeIssue> issues, NameUsage src) {
-    String srcId = String.valueOf(src.getId());
-    if (!matchedSrcIds.contains(srcId) || src.getStatus() == Status.ACCEPTED) {
+    if (!matchedSrcIds.contains(String.valueOf(src.getId())) || src.getStatus().isTaxon()) {
       return;
     }
+    NameUsage tgt = placement.counterpart(src.getId());
+    if (tgt == null || tgt.getStatus().isTaxon()) {
+      return;
+    }
+    linkToAccepted(targetId, tgt, placement, sourceSynonymLinks, issues, src);
+  }
+
+  // Links the target synonym `tgt` to the target taxa that the source synonym's own accepted names
+  // stand for. link()'s ON CONFLICT DO NOTHING makes this idempotent: an existing link is a no-op.
+  private void linkToAccepted(int targetId, NameUsage tgt, MergePlacement placement,
+      Map<Integer, List<Integer>> sourceSynonymLinks, List<MergeIssue> issues, NameUsage src) {
     List<Integer> accIds = sourceSynonymLinks.getOrDefault(src.getId(), List.of());
     if (accIds.isEmpty()) {
       return;
     }
-    Integer matchedTargetId = usageIdMap.get(srcId);
-    if (matchedTargetId == null) {
-      return; // shouldn't happen -- every matchedSrcIds entry has a usageIdMap entry (Pass 1).
-    }
-    int ordinal = synonymAccepted.countBySynonym(targetId, matchedTargetId);
+    String srcId = String.valueOf(src.getId());
+    int ordinal = synonymAccepted.countBySynonym(targetId, tgt.getId());
     for (Integer acceptedSrcId : accIds) {
-      Integer acceptedNewId = usageIdMap.get(String.valueOf(acceptedSrcId));
-      if (acceptedNewId == null) {
-        issues.add(new MergeIssue("name_usage", srcId, "synonym_accepted target " + acceptedSrcId + " not found"));
+      NameUsage accepted = placement.taxonFor(acceptedSrcId, tgt.getStatus());
+      if (accepted == null) {
+        issues.add(new MergeIssue("name_usage", srcId, tgt.getScientificName()
+            + " not linked to an accepted name: " + placement.reason(acceptedSrcId)));
         continue;
       }
-      if (synonymAccepted.link(targetId, matchedTargetId, acceptedNewId, ordinal) > 0) {
-        ordinal++; // only advance on a genuinely new row -- a dedup no-op keeps the ordinal stable.
+      if (synonymAccepted.link(targetId, tgt.getId(), accepted.getId(), ordinal) == 0) {
+        continue; // already linked -- the ordinal only advances on a genuinely new row.
+      }
+      ordinal++;
+      if (accepted != placement.counterpart(acceptedSrcId)) {
+        issues.add(new MergeIssue("name_usage", srcId, tgt.getScientificName() + " linked to "
+            + accepted.getScientificName() + ": " + placement.reason(acceptedSrcId)));
       }
     }
   }
@@ -738,7 +753,7 @@ public class MergeApplyService {
     u.setEtymology(src.getEtymology());
     u.setRemarks(src.getRemarks());
 
-    if (src.getStatus() == Status.ACCEPTED) {
+    if (src.getStatus().isTaxon()) {
       u.setExtinct(src.getExtinct());
       u.setEnvironment(src.getEnvironment());
       u.setTemporalRangeStart(src.getTemporalRangeStart());
@@ -785,10 +800,10 @@ public class MergeApplyService {
   // and writes back via the full-row CAS update() ONLY if something actually changed. Status is
   // NEVER changed by this method (see class javadoc) -- a differing source status is only ever
   // surfaced as an issue. Only ever called for mode != NEW_ONLY (see applyOneUsagePass1); always
-  // records the target's ACCEPTED-ness into `acceptedTargetIds` (needed by the child-entity
-  // accepted-only guard) regardless of whether anything else changed.
+  // records into `taxonTargetIds` whether the target is a taxon (needed by the child-entity
+  // taxon-only guard) regardless of whether anything else changed.
   private void reconcileMatchedUsage(int targetId, int targetUsageId, NameUsage src, Mode mode, int userId,
-      NomCode targetNomCode, Map<String, Integer> refIdMap, Set<Integer> acceptedTargetIds,
+      NomCode targetNomCode, Map<String, Integer> refIdMap, Set<Integer> taxonTargetIds,
       List<MergeIssue> issues) {
     NameUsage tgt = usages.findByIdInProject(targetId, targetUsageId);
     if (tgt == null) {
@@ -877,18 +892,20 @@ public class MergeApplyService {
 
     // Status is deliberately NEVER changed by this path -- see class javadoc. A differing source
     // status is only ever surfaced as an issue for the curator to resolve by hand.
-    if (src.getStatus() != null && tgt.getStatus() != src.getStatus()) {
-      issues.add(new MergeIssue("name_usage", srcId, "status differs (target=" + tgt.getStatus()
-          + ", source=" + src.getStatus() + ") — left unchanged; review manually"));
+    if (tgt.getStatus() != src.getStatus()) {
+      issues.add(new MergeIssue("name_usage", srcId, "status differs: " + src.getScientificName() + " is "
+          + MergePlacement.describe(src.getStatus()) + " in the source but "
+          + MergePlacement.describe(tgt.getStatus()) + " in the target, left unchanged"
+          + skippedTaxonData(src, tgt)));
     }
 
-    // taxon_info fields only ever reconciled while the target STAYS accepted (status is never
-    // flipped above, so "stays accepted" == "already is accepted") -- mirrors buildNewUsage's
-    // identical gate. acceptedTargetIds is recorded here UNCONDITIONALLY (even if nothing else
-    // changed) -- the child-entity accepted-only guard needs it regardless.
+    // taxon_info fields are only ever reconciled on a taxon (accepted or unassessed), and status is
+    // never flipped above -- mirrors buildNewUsage's identical gate. taxonTargetIds is recorded here
+    // UNCONDITIONALLY (even if nothing else changed) -- the child-entity taxon-only guard needs it
+    // regardless.
     boolean taxonInfoChanged = false;
-    if (tgt.getStatus() == Status.ACCEPTED) {
-      acceptedTargetIds.add(targetUsageId);
+    if (tgt.getStatus().isTaxon()) {
+      taxonTargetIds.add(targetUsageId);
       Boolean extinct = mergeScalar(tgt.getExtinct(), src.getExtinct(), mode);
       if (!Objects.equals(extinct, tgt.getExtinct())) { tgt.setExtinct(extinct); changed = true; taxonInfoChanged = true; }
       List<Environment> env = mergeList(tgt.getEnvironment(), src.getEnvironment(), mode);
@@ -927,6 +944,17 @@ public class MergeApplyService {
     }
   }
 
+  // The taxon-only child records (vernacular names, distributions, ...) of a source taxon that is
+  // matched to a synonym can't be copied: a synonym has none. Says how many, for the status issue.
+  private String skippedTaxonData(NameUsage src, NameUsage tgt) {
+    if (!src.getStatus().isTaxon() || tgt.getStatus().isTaxon()) {
+      return "";
+    }
+    int rows = childTypeOps().stream().filter(ChildTypeOps::taxonOnly)
+        .mapToInt(ops -> ops.findByUsage().apply(src.getProjectId(), src.getId()).size()).sum();
+    return rows == 0 ? "" : "; its vernacular names, distributions etc. were not copied (" + rows + ")";
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Child entities (the 7 taxon/name child-entity types)
   // ---------------------------------------------------------------------------------------------
@@ -953,14 +981,14 @@ public class MergeApplyService {
 
   // One child-entity type's full set of operations, composed rather than inherited (the 7 types
   // share no common mapper/DTO interface) so a single generic driver
-  // (applyOneChildTypeForUsage/buildChildWorkItems) can walk all 7 uniformly. `acceptedOnly` mirrors
+  // (applyOneChildTypeForUsage/buildChildWorkItems) can walk all 7 uniformly. `taxonOnly` mirrors
   // ImportRunService.loadChildEntities' split: the 5 taxon-scoped types (Distribution/Estimate/
-  // Media/Property/Vernacular) apply only to an ACCEPTED target usage; TypeMaterial/NameRelation key
-  // off the NAME and apply to any status. `contentKey`/`contentKeyFromResponse` extract the
-  // meaningful (non-id/usageId/version) fields for FILL_GAPS' dedup-by-content comparison.
+  // Media/Property/Vernacular) apply only to a taxon (accepted or unassessed); TypeMaterial/
+  // NameRelation key off the NAME and apply to any status. `contentKey`/`contentKeyFromResponse`
+  // extract the meaningful (non-id/usageId/version) fields for FILL_GAPS' dedup-by-content comparison.
   private record ChildTypeOps<REQ, RES>(
       String idSeqEntity,
-      boolean acceptedOnly,
+      boolean taxonOnly,
       BiFunction<Integer, Integer, List<RES>> findByUsage,
       ChildInsert<REQ> insert,
       ChildRemap<REQ, RES> remap,
@@ -1089,26 +1117,26 @@ public class MergeApplyService {
 
   private void applyChildEntities(int sourceId, int targetId, int userId, Mode mode,
       Map<String, Integer> usageIdMap, Set<String> matchedSrcIds, Map<String, Integer> refIdMap,
-      Set<Integer> acceptedTargetIds, List<MergeIssue> issues) {
+      Set<Integer> taxonTargetIds, List<MergeIssue> issues) {
     for (ChildWorkItem w : buildChildWorkItems(usageIdMap, matchedSrcIds)) {
       applyOneChildTypeForUsage(w.ops(), sourceId, targetId, userId, mode, w.srcUsageIdStr(), w.targetUsageId(),
-          w.matched(), refIdMap, usageIdMap, acceptedTargetIds, issues);
+          w.matched(), refIdMap, usageIdMap, taxonTargetIds, issues);
     }
   }
 
   // One (child type, source usage) unit of work: NEW usage -> add every source row of this type
   // (remapped); MATCHED usage under NEW_ONLY -> skip entirely; MATCHED under OVERWRITE -> replace
   // the target's whole set of this type (delete-then-insert); MATCHED under FILL_GAPS -> add only
-  // source rows not already present on the target, deduped by content. The accepted-only guard
+  // source rows not already present on the target, deduped by content. The taxon-only guard
   // applies identically to NEW and MATCHED usages, mirroring ImportRunService's acceptedUsageIds.
   private <REQ, RES> void applyOneChildTypeForUsage(ChildTypeOps<REQ, RES> ops, int sourceId, int targetId,
       int userId, Mode mode, String srcUsageIdStr, int targetUsageId, boolean isMatched,
-      Map<String, Integer> refIdMap, Map<String, Integer> usageIdMap, Set<Integer> acceptedTargetIds,
+      Map<String, Integer> refIdMap, Map<String, Integer> usageIdMap, Set<Integer> taxonTargetIds,
       List<MergeIssue> issues) {
     if (isMatched && mode == Mode.NEW_ONLY) {
       return;
     }
-    if (ops.acceptedOnly() && !acceptedTargetIds.contains(targetUsageId)) {
+    if (ops.taxonOnly() && !taxonTargetIds.contains(targetUsageId)) {
       return;
     }
     int srcUsageId = Integer.parseInt(srcUsageIdStr);

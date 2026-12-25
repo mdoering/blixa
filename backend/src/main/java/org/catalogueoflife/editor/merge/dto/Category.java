@@ -8,7 +8,8 @@ package org.catalogueoflife.editor.merge.dto;
 // MATCHED           -- exactly one author-/DOI-/citation-compatible target record found; the
 //                      source record's target id is stable across the merge.
 // POSSIBLE_HOMONYM   -- same canonical key/citation but no author-/DOI-compatible target found
-//                      (or ambiguous authorship) -- surfaced for review, never silently merged.
+//                      (or ambiguous authorship), or a misapplied name on one side only --
+//                      surfaced for review, never silently merged.
 // POSSIBLE_FUZZY     -- no exact canonical/DOI/citation candidate, but a trigram-similar target
 //                      cleared the configured similarity threshold.
 // POSSIBLE           -- more than one equally plausible target candidate (ambiguous exact match,

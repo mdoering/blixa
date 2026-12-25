@@ -21,6 +21,7 @@ import org.catalogueoflife.editor.name.NameUsageMapper;
 import org.catalogueoflife.editor.name.Reference;
 import org.catalogueoflife.editor.name.ReferenceMapper;
 import org.catalogueoflife.editor.name.Status;
+import org.catalogueoflife.editor.name.dto.IdStatus;
 import org.catalogueoflife.editor.project.ProjectService;
 import org.catalogueoflife.editor.project.Role;
 import org.slf4j.Logger;
@@ -145,7 +146,7 @@ public class MergeService {
       List<Candidate> refs = referenceMatcher.match(sourceId, targetId);
       List<Candidate> names = nameMatcher.match(sourceId, targetId);
 
-      MergeMetrics metrics = buildMetrics(sourceId, refs, names);
+      MergeMetrics metrics = buildMetrics(sourceId, targetId, refs, names);
       MergePlan plan = new MergePlan(refs, names);
       runs.setPlanned(runId, json.writeValueAsString(plan), json.writeValueAsString(metrics));
     } catch (Exception e) {
@@ -164,23 +165,30 @@ public class MergeService {
   // is always 0 here -- whether a NEW accepted name's source parent resolves to a stable target
   // usage can only be determined once the merge actually walks the classification, i.e. at
   // apply-time (Task 6/7); this compute-plan job never writes anything into the target.
-  private MergeMetrics buildMetrics(int sourceId, List<Candidate> refs, List<Candidate> names) {
-    Map<String, Status> sourceStatus = usages.findAllByProject(sourceId).stream()
-        .collect(Collectors.toMap(u -> String.valueOf(u.getId()), NameUsage::getStatus, (a, b) -> a));
+  // newAccepted includes unassessed taxa, which are tree nodes like accepted ones.
+  private MergeMetrics buildMetrics(int sourceId, int targetId, List<Candidate> refs, List<Candidate> names) {
+    Map<String, Status> sourceStatus = statuses(sourceId);
+    Map<String, Status> targetStatus = statuses(targetId);
 
     int nNew = 0, nMatched = 0, nPossibleHomonym = 0, nPossibleFuzzy = 0;
-    int newAccepted = 0, newSynonyms = 0;
+    int newAccepted = 0, newSynonyms = 0, statusDiffers = 0;
     for (Candidate c : names) {
       switch (c.category()) {
         case NEW -> {
           nNew++;
-          if (sourceStatus.get(c.sourceId()) == Status.ACCEPTED) {
+          Status st = sourceStatus.get(c.sourceId());
+          if (st != null && st.isTaxon()) {
             newAccepted++;
           } else {
             newSynonyms++;
           }
         }
-        case MATCHED -> nMatched++;
+        case MATCHED -> {
+          nMatched++;
+          if (statusDiffers(c, sourceStatus, targetStatus)) {
+            statusDiffers++;
+          }
+        }
         case POSSIBLE_HOMONYM -> nPossibleHomonym++;
         case POSSIBLE_FUZZY, POSSIBLE -> nPossibleFuzzy++;
       }
@@ -199,7 +207,23 @@ public class MergeService {
         new NameCounts(nNew, nMatched, nPossibleHomonym, nPossibleFuzzy),
         new ReferenceCounts(rNew, rMatched, rPossible),
         newAccepted, newSynonyms,
-        0); // unanchored -- see this method's javadoc; computed at apply-time.
+        0, // unanchored -- see this method's javadoc; computed at apply-time.
+        statusDiffers);
+  }
+
+  private Map<String, Status> statuses(int projectId) {
+    return usages.findStatuses(projectId).stream()
+        .collect(Collectors.toMap(u -> String.valueOf(u.id()), IdStatus::status));
+  }
+
+  // A matched name whose status is not the same in both projects. The merge keeps the target's, which
+  // decides where the source's children and synonyms of that name go (see MergePlacement), so the
+  // review shows these. False when either side no longer exists.
+  private static boolean statusDiffers(Candidate c, Map<String, Status> sourceStatus,
+      Map<String, Status> targetStatus) {
+    Status source = sourceStatus.get(c.sourceId());
+    Status target = c.targetId() == null ? null : targetStatus.get(c.targetId());
+    return c.category() == Category.MATCHED && source != null && target != null && source != target;
   }
 
   // Poll target for the 202's id: any TARGET member may read (same "any role may read" convention
@@ -228,7 +252,8 @@ public class MergeService {
   // reference list ONCE per call (id -> record maps), so the review table needs no extra fetch of
   // its own. Returns an empty list (not 404/400) for a run that hasn't reached PLANNED yet (plan is
   // still null) -- the caller is expected to poll get()/latest() for status and only request the
-  // mapping once PLANNED.
+  // mapping once PLANNED. `statusDiffers` keeps only the matched names with a different status in the
+  // two projects (always none for references, which have no status).
   //
   // Fix 2 (final-review, source-data leak): owner/editor on the TARGET, same tier as start()/
   // applyOverrides()/apply() -- NOT the "any member may read" tier get()/latest() use. Every row
@@ -238,7 +263,7 @@ public class MergeService {
   // The entire merge WRITE workflow (start/overrides/apply) is already owner/editor-gated and the
   // frontend's Merge action is owner/editor-only, so no legitimate viewer ever needs this read.
   public List<MappingRow> getMapping(int userId, int targetId, long runId, String entity,
-      String category, int page, int size) {
+      String category, boolean statusDiffers, int page, int size) {
     requireOwnerOrEditor(projectService.requireRole(userId, targetId));
     // Validated up front, before the not-ready early return below, so a bad `entity` always 400s
     // regardless of run state -- otherwise a RUNNING run (plan==null) would silently swallow an
@@ -257,6 +282,15 @@ public class MergeService {
     MergePlan plan = json.readValue(run.getPlan(), MergePlan.class);
     List<Candidate> all = isName ? plan.names() : plan.references();
     List<Candidate> filtered = cat == null ? all : all.stream().filter(c -> c.category() == cat).toList();
+    int sourceId = run.getSourceProjectId().intValue();
+    if (statusDiffers) {
+      if (!isName) {
+        return List.of();
+      }
+      Map<String, Status> sourceStatus = statuses(sourceId);
+      Map<String, Status> targetStatus = statuses(targetId);
+      filtered = filtered.stream().filter(c -> statusDiffers(c, sourceStatus, targetStatus)).toList();
+    }
 
     // Paging math done in `long` and clamped so a page past the end returns empty (not a
     // subList IndexOutOfBoundsException -> uncaught 500), `size` is capped at 200 and floored at
@@ -272,20 +306,21 @@ public class MergeService {
     int to = (int) Math.min(fromL + sz, filtered.size());
     List<Candidate> pageSlice = filtered.subList(from, to);
 
-    int sourceId = run.getSourceProjectId().intValue();
     if (isName) {
       Map<String, NameUsage> bySource = byId(usages.findAllByProject(sourceId), u -> String.valueOf(u.getId()));
       Map<String, NameUsage> byTarget = byId(usages.findAllByProject(targetId), u -> String.valueOf(u.getId()));
       return pageSlice.stream()
           .map(c -> new MappingRow(c.sourceId(), c.category(), c.targetId(), c.score(),
-              nameLabel(bySource.get(c.sourceId())), nameLabel(byTarget.get(c.targetId()))))
+              nameLabel(bySource.get(c.sourceId())), nameLabel(byTarget.get(c.targetId())),
+              status(bySource.get(c.sourceId())), status(byTarget.get(c.targetId()))))
           .toList();
     }
     Map<String, Reference> bySource = byId(references.findAllByProject(sourceId), r -> String.valueOf(r.getId()));
     Map<String, Reference> byTarget = byId(references.findAllByProject(targetId), r -> String.valueOf(r.getId()));
     return pageSlice.stream()
         .map(c -> new MappingRow(c.sourceId(), c.category(), c.targetId(), c.score(),
-            referenceLabel(bySource.get(c.sourceId())), referenceLabel(byTarget.get(c.targetId()))))
+            referenceLabel(bySource.get(c.sourceId())), referenceLabel(byTarget.get(c.targetId())),
+            null, null))
         .toList();
   }
 
@@ -364,7 +399,7 @@ public class MergeService {
     }
 
     int sourceId = run.getSourceProjectId().intValue();
-    MergeMetrics metrics = buildMetrics(sourceId, refs, names);
+    MergeMetrics metrics = buildMetrics(sourceId, targetId, refs, names);
     // Fix 1 (final-review, data corruption via TOCTOU): requirePlanned above only checked the
     // ALREADY-FETCHED `run` -- a friendly early 409 for the common case, but no protection against a
     // concurrent apply worker moving this same row PLANNED -> APPLYING (MergeRunMapper.startApply)
@@ -450,6 +485,10 @@ public class MergeService {
       sb.append(" (").append(u.getRank()).append(')');
     }
     return sb.toString();
+  }
+
+  private static Status status(NameUsage u) {
+    return u == null ? null : u.getStatus();
   }
 
   private static String referenceLabel(Reference r) {

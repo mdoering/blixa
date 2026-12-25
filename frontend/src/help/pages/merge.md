@@ -92,13 +92,16 @@ checklist:
 When the plan is ready, **Impact** sums up what would happen:
 
 - **Names**: **new** (no match in your project), **matched** (same name and rank, compatible
-  authorship), **possible homonym** (same name but conflicting authorship, possibly a different
-  name) and **possible fuzzy** (a similar spelling).
+  authorship), **possible homonym** (same name but conflicting authorship, or a misapplied name on
+  one side only, so possibly a different name) and **possible fuzzy** (a similar spelling).
 - **References**: **new**, **matched** (same DOI or same citation) and **possible** (a similar
   citation).
 - **new accepted** and **new synonyms**: how many accepted names and synonyms would be added.
 - **unanchored**: new names with no matched higher taxon in your tree. They would be added as new
   top-level taxa, so review them before you apply.
+- **status differs**: matched names that don't have the same status in both projects, for example
+  accepted in the source and a synonym in yours. See
+  [When the status differs](#when-the-status-differs).
 
 Only **matched** records are joined automatically. **Possible** matches are added as **new**
 unless you confirm them. A yellow **Unreviewed possible matches** box warns you when any are left.
@@ -108,9 +111,11 @@ unless you confirm them. A yellow **Unreviewed possible matches** box warns you 
 Use this to check and correct the matches before anything is applied.
 
 1. Click **Review mapping**. Two tabs, **Names** and **References**, list every source record with
-   its **Source**, **Category**, matched **Target** and **Score**.
+   its **Source**, **Category**, matched **Target** and **Score**. Names also show their status on
+   both sides, in orange if it differs.
 2. Filter by category with the chips (**All**, **Matched**, **Possible homonym**, **Possible fuzzy**,
-   **New**, or **Possible** for references).
+   **New**, or **Possible** for references), or pick **Status differs** to see only the matched
+   names with a different status.
 3. Correct rows with the **Actions** buttons:
    - **Confirm**: accept a possible match as a real match.
    - **Reject**: a matched record is really a different name, so add it as new instead.
@@ -139,8 +144,29 @@ Use this to check and correct the matches before anything is applied.
    Blixa switches this off for you for plans with more than 5,000 records ("large plan") and when
    every record is new ("full import — no transaction needed").
 
-3. Click **Apply merge**. When it says **Merge complete.**, a badge shows how many records had
-   problems. Click **Open target project**, **Start a new merge**, or **Close**.
+3. Click **Apply merge**. When it says **Merge complete.**, Blixa lists the records that need a
+   look, such as names it had to place elsewhere. Then click **Open target project**, **Start a new
+   merge**, or **Close**.
+
+### When the status differs
+
+A merge never changes the status of a name that is already in your project. Where the source
+disagrees, its other names follow your classification:
+
+- **Accepted in the source, a synonym in yours:** new names below it go under its accepted name,
+  and new synonyms of it are linked to that accepted name. Its vernacular names, distributions and
+  other taxon records are not copied, because a synonym can't have any.
+- **A synonym in the source, accepted in yours:** the name stays accepted and is not linked to
+  anything.
+- **Unassessed in yours:** a new accepted name can't sit below an unassessed one, so it goes under
+  the next accepted taxon above.
+
+If your synonym has several accepted names, or none, Blixa uses the next higher taxon instead. All of
+these are listed when the merge is complete. If you agree with the source, change the status
+yourself with [Demote or Promote](/help/synonyms#demote-a-name).
+
+A **misapplied** name only ever matches another misapplied name. It is not the same as the accepted
+name with the same spelling, so it is added next to it.
 
 ### What a merge keeps
 

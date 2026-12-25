@@ -16,6 +16,7 @@ import org.catalogueoflife.editor.merge.dto.Category;
 import org.catalogueoflife.editor.name.NameUsage;
 import org.catalogueoflife.editor.nomenclature.ClbNames;
 import org.catalogueoflife.editor.name.NameUsageMapper;
+import org.catalogueoflife.editor.name.Status;
 import org.catalogueoflife.editor.name.dto.ScoredId;
 import org.gbif.nameparser.api.Authorship;
 import org.springframework.beans.factory.annotation.Value;
@@ -69,14 +70,14 @@ public class NameMatcher {
    *
    * <ul>
    *   <li>{@link Category#MATCHED} -- exactly one target usage shares the source's {@link
-   *       #canonicalKey} AND is {@link #authorCompatible} with it. {@code targetId} is that
+   *       #canonicalKey} AND is {@link #compatible} with it. {@code targetId} is that
    *       usage's id, {@code score} is {@code 1.0}.
-   *   <li>{@link Category#POSSIBLE} -- two or more same-key target usages are author-compatible
+   *   <li>{@link Category#POSSIBLE} -- two or more same-key target usages are compatible
    *       (ambiguous -- ANY could be right). {@code targetId} is the first (lowest-id) of them, a
    *       suggestion only; {@code score} is {@code null}.
    *   <li>{@link Category#POSSIBLE_HOMONYM} -- one or more same-key target usages exist but NONE
-   *       is author-compatible (e.g. a genuine homonym, or an author string that just doesn't
-   *       match). {@code targetId} is the first same-key candidate, a suggestion only; {@code
+   *       is compatible (e.g. a genuine homonym, an author string that just doesn't match, or a
+   *       misapplied name on one side only). {@code targetId} is the first same-key candidate, a suggestion only; {@code
    *       score} is {@code null}.
    *   <li>{@link Category#POSSIBLE_FUZZY} -- no target usage shares the source's canonicalKey at
    *       all, but {@link NameUsageMapper#findFuzzyCandidate} finds a target whose scientificName
@@ -105,7 +106,7 @@ public class NameMatcher {
       // Grouping preserves target insertion order (findAllByProject is ORDER BY id), so "first"
       // below is deterministically the lowest-id same-key target.
       List<NameUsage> compatible = candidates.stream()
-          .filter(c -> authorCompatible(src, c))
+          .filter(c -> compatible(src, c))
           .collect(Collectors.toList());
       if (compatible.size() == 1) {
         return new Candidate(sourceId, Category.MATCHED, String.valueOf(compatible.get(0).getId()), 1.0);
@@ -119,6 +120,14 @@ public class NameMatcher {
       return new Candidate(sourceId, Category.POSSIBLE_FUZZY, String.valueOf(fuzzy.id()), fuzzy.score());
     }
     return new Candidate(sourceId, Category.NEW, null, null);
+  }
+
+  // A misapplied name is the use of a name for another taxon, so it only ever matches another
+  // misapplied name. Any other status difference still matches: the same name can be accepted in one
+  // project and a synonym in the other (see MergeApplyService for what happens then).
+  static boolean compatible(NameUsage src, NameUsage target) {
+    return (src.getStatus() == Status.MISAPPLIED) == (target.getStatus() == Status.MISAPPLIED)
+        && authorCompatible(src, target);
   }
 
   // author-stripped structural key: reconstruct from atomized fields (parseInto populated them),

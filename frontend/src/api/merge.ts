@@ -47,6 +47,9 @@ export interface MergeMetrics {
   newAccepted: number;
   newSynonyms: number;
   unanchored: number;
+  // Matched names whose status is not the same in both projects; null for a run planned before this
+  // was counted.
+  statusDiffers?: number | null;
 }
 
 // Mirrors dto.MergeRunResponse -- the API-facing projection of one merge_run row. Deliberately
@@ -79,10 +82,13 @@ export interface Candidate {
 }
 
 // Mirrors dto.MappingRow -- a Candidate enriched with display labels for both sides (Task 10's
-// review table). targetLabel is null when targetId is null or unresolvable.
+// review table). targetLabel is null when targetId is null or unresolvable. The statuses are the two
+// names' taxonomic statuses, null for a reference.
 export interface MappingRow extends Candidate {
   sourceLabel: string | null;
   targetLabel: string | null;
+  sourceStatus?: string | null;
+  targetStatus?: string | null;
 }
 
 // Mirrors dto.MergeOverride -- one curator-submitted correction to a Candidate already sitting in a
@@ -121,7 +127,8 @@ export function getLatestMerge(targetId: number): Promise<MergeRun | null> {
 
 // Pages one entity half (name or reference) of a PLANNED run's stored plan, display-enriched, for
 // the review table -- Task 10. category filters to one Category (e.g. only the POSSIBLE_* rows
-// that need a curator's attention); omitted, every category is returned.
+// that need a curator's attention); omitted, every category is returned. statusDiffers keeps only the
+// matched names with a different status in the two projects.
 export function getMergeMapping(
   targetId: number,
   runId: number,
@@ -129,9 +136,11 @@ export function getMergeMapping(
   category?: MergeCategory,
   page = 0,
   size = 50,
+  statusDiffers = false,
 ): Promise<MappingRow[]> {
   const params = new URLSearchParams({ entity, page: String(page), size: String(size) });
   if (category) params.set('category', category);
+  if (statusDiffers) params.set('statusDiffers', 'true');
   return api<MappingRow[]>(`/api/projects/${targetId}/merge/${runId}/mapping?${params.toString()}`);
 }
 

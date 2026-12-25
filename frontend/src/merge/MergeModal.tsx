@@ -2,8 +2,10 @@ import {
   Alert,
   Anchor,
   Badge,
+  Box,
   Button,
   Group,
+  List,
   Loader,
   Modal,
   Select,
@@ -45,6 +47,9 @@ const MERGE_POLL_MS = 1500;
 // of the backend's own apply-batch chunking (coldp.merge.apply-batch, default 500 rows per commit);
 // this is just the frontend's up-front hint/default, not a hard rule the backend enforces.
 const LARGE_PLAN_THRESHOLD = 5000;
+
+// How many of a finished merge's issues are listed; a large merge can have thousands.
+const MAX_ISSUES = 200;
 
 function totalCandidates(m: MergeMetrics): number {
   return (
@@ -278,6 +283,11 @@ export default function MergeModal({ opened, onClose, targetId }: MergeModalProp
                 <Badge color="red" variant="light">
                   unanchored {metrics.unanchored}
                 </Badge>
+                {!!metrics.statusDiffers && (
+                  <Badge color="orange" variant="light">
+                    status differs {metrics.statusDiffers}
+                  </Badge>
+                )}
               </Group>
               <Button
                 variant="default"
@@ -291,6 +301,15 @@ export default function MergeModal({ opened, onClose, targetId }: MergeModalProp
 
             {showMapping && runId != null && (
               <MergeMappingTables targetId={targetId} runId={runId} />
+            )}
+
+            {!!metrics.statusDiffers && (
+              <Alert color="orange" title="Matched names with a different status">
+                {metrics.statusDiffers} matched {metrics.statusDiffers === 1 ? 'name has' : 'names have'}{' '}
+                another status in the source. This project&apos;s status is kept, and names below a
+                synonym go to its accepted name. Use the <b>Status differs</b> filter of the mapping to
+                check them.
+              </Alert>
             )}
 
             {possibleCount > 0 && (
@@ -353,6 +372,26 @@ export default function MergeModal({ opened, onClose, targetId }: MergeModalProp
             <Badge color={run.issues && run.issues.length > 0 ? 'yellow' : 'green'} variant="light">
               {run.issues?.length ?? 0} issue{(run.issues?.length ?? 0) === 1 ? '' : 's'}
             </Badge>
+            {!!run.issues?.length && (
+              <Box mah={300} style={{ overflowY: 'auto', overflowWrap: 'anywhere' }}>
+                <List size="sm" styles={{ itemWrapper: { display: 'inline' } }}>
+                  {run.issues.slice(0, MAX_ISSUES).map((issue, i) => (
+                    <List.Item key={i}>
+                      {issue.message}{' '}
+                      <Text span size="xs" c="dimmed">
+                        (source {issue.entity === 'name_usage' ? 'name' : issue.entity.replace('_', ' ')}{' '}
+                        {issue.sourceId})
+                      </Text>
+                    </List.Item>
+                  ))}
+                </List>
+                {run.issues.length > MAX_ISSUES && (
+                  <Text size="sm" c="dimmed">
+                    Only the first {MAX_ISSUES} are shown.
+                  </Text>
+                )}
+              </Box>
+            )}
             <Anchor component={Link} to={`/projects/${targetId}`} onClick={onClose}>
               Open target project
             </Anchor>

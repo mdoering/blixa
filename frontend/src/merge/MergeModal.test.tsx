@@ -182,6 +182,22 @@ test('the unreviewed-possibles warning singularizes its copy for exactly one pos
   );
 });
 
+test('matched names with a different status are counted and explained', async () => {
+  server.use(
+    projectsList,
+    http.get('/api/projects/5/merge/latest', () =>
+      HttpResponse.json(baseRun({ status: 'PLANNED', metrics: { ...mixedMetrics, statusDiffers: 2 } })),
+    ),
+    http.get('/api/projects/5/merge/100', () =>
+      HttpResponse.json(baseRun({ status: 'PLANNED', metrics: { ...mixedMetrics, statusDiffers: 2 } })),
+    ),
+  );
+  renderWithProviders(<MergeModal opened onClose={() => {}} targetId={5} />);
+
+  expect(await screen.findByText('status differs 2')).toBeInTheDocument();
+  expect(screen.getByText(/2 matched names have another status in the source/)).toBeInTheDocument();
+});
+
 test('the transaction Switch defaults OFF (locked) with the full-import hint for an all-NEW plan', async () => {
   server.use(
     projectsList,
@@ -266,7 +282,9 @@ test('applies with a chosen mode, polls APPLYING -> DONE, and shows the summary 
           metrics: mixedMetrics,
           plannedAt: '2026-07-11T00:00:05Z',
           finishedAt: done ? '2026-07-11T00:00:10Z' : null,
-          issues: done ? [{ entity: 'name', sourceId: 'n-1', message: 'unanchored parent' }] : null,
+          issues: done
+            ? [{ entity: 'name_usage', sourceId: '12', message: 'Cus dus placed under Aus' }]
+            : null,
         }),
       );
     }),
@@ -276,6 +294,7 @@ test('applies with a chosen mode, polls APPLYING -> DONE, and shows the summary 
     timeout: 5000,
   });
   expect(screen.getByText('1 issue')).toBeInTheDocument();
+  expect(screen.getByRole('listitem')).toHaveTextContent('Cus dus placed under Aus (source name 12)');
   const link = screen.getByRole('link', { name: 'Open target project' });
   expect(link).toHaveAttribute('href', '/projects/5');
 });

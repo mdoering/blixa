@@ -10,6 +10,7 @@ import org.apache.ibatis.annotations.ResultMap;
 import org.apache.ibatis.annotations.Results;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
+import org.catalogueoflife.editor.name.dto.IdStatus;
 import org.catalogueoflife.editor.name.dto.RankName;
 import org.catalogueoflife.editor.name.dto.ScoredId;
 import org.catalogueoflife.editor.name.dto.UsageCounts;
@@ -101,6 +102,11 @@ public interface NameUsageMapper {
       """)
   @ResultMap("nameUsageResult")
   List<NameUsage> findAllByProject(@Param("projectId") int projectId);
+
+  // Only id and status of every usage: what MergeService needs to compare the statuses of matched
+  // names, without loading both projects in full.
+  @Select("SELECT id, status FROM name_usage WHERE project_id = #{projectId}")
+  List<IdStatus> findStatuses(@Param("projectId") int projectId);
 
   // Unified list/search: q/rank/status are each optional (null -> unfiltered), ANDed together.
   // q is the pg_trgm fuzzy filter (scientific_name % q) or a name prefix (SearchTerms.prefixLike,

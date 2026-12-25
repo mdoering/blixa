@@ -37,13 +37,15 @@ public record MergeRunResponse(
   // names{new,matched,possibleHomonym,possibleFuzzy} / references{new,matched,possible} plus the
   // run-wide counts newAccepted/newSynonyms/unanchored (see the plan doc's Task 4/6 metrics). Named
   // "newCount" (not "new", a reserved word) on the wire as "new" via @JsonProperty so the JSON shape
-  // matches the plan doc's `names{new,matched,...}` verbatim.
+  // matches the plan doc's `names{new,matched,...}` verbatim. statusDiffers counts the matched names
+  // whose status is not the same in both projects; null for a run planned before it was counted.
   public record MergeMetrics(
       NameCounts names,
       ReferenceCounts references,
       int newAccepted,
       int newSynonyms,
-      int unanchored) {
+      int unanchored,
+      Integer statusDiffers) {
 
     public record NameCounts(
         @JsonProperty("new") int newCount,
