@@ -7,6 +7,8 @@ pipeline {
   parameters {
     choice(name: 'TARGET', choices: ['dev', 'prod'],
            description: 'Deploy environment (dev = apps.dev.checklistbank.org)')
+    booleanParam(name: 'SKIP_TESTS', defaultValue: false,
+                 description: 'Deploy without running the tests, e.g. for an urgent fix')
   }
 
   options { timestamps(); disableConcurrentBuilds() }
@@ -28,8 +30,10 @@ pipeline {
       parallel {
         stage('Backend jar') {
           steps {
-            // Native JDK 25 + Maven on the agent (no Docker); reuses the agent's ~/.m2 cache.
-            sh 'cd backend && mvn -B -DskipTests clean package'
+            // Native JDK 25 + Maven on the agent; reuses the agent's ~/.m2 cache. `verify` runs the unit and
+            // the integration tests. The latter start a postgres:17 container with Testcontainers, so they
+            // need the same access to Docker as the npm build below, and take about two minutes.
+            sh 'cd backend && mvn -B clean verify -DskipTests=${SKIP_TESTS:-false}'
           }
         }
         stage('Frontend SPA') {
@@ -41,7 +45,8 @@ pipeline {
               docker run --rm --user "$(id -u)" \
                 -v "$PWD":/usr/src/app -w /usr/src/app/frontend \
                 -e npm_config_cache=/usr/src/app/frontend/.npm \
-                node:24 sh -c "npm ci && npm run build"
+                -e SKIP_TESTS="${SKIP_TESTS:-false}" \
+                node:24 sh -c 'npm ci && npm run build && { [ "$SKIP_TESTS" = true ] || npm test; }'
             '''
           }
         }

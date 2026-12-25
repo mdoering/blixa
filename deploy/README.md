@@ -50,7 +50,7 @@ Flyway creates the schema on first backend start — no manual migration step.
 ### 2. Backend jar
 
 ```bash
-cd backend && sdk env && mvn -DskipTests clean package        # -> target/blixa-backend-*.jar
+cd backend && sdk env && mvn clean verify                     # tests need Docker; -> target/blixa-backend-*.jar
 sudo install -D -o col -g col target/blixa-backend-*.jar /home/col/bin/blixa/blixa-backend.jar
 sudo mkdir -p /mnt/auto/col/blixa/exports /mnt/auto/col/blixa/imports /mnt/auto/col/blixa/pdfs && sudo chown -R col:col /mnt/auto/col/blixa
 

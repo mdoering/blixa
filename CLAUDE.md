@@ -83,7 +83,11 @@ polyfills in `src/test/setup.ts`). Binary downloads use a plain `<a href downloa
 ## Conventions & gotchas
 
 - **Work on `main`, no feature branches.** Pushing to `main` triggers the Blixa **Jenkins** dev
-  deploy (job `col-blixa`) → `blixa.dev.catalogueoflife.org`.
+  deploy (job `col-blixa`) → `blixa.dev.catalogueoflife.org`. It runs all backend and frontend tests
+  first, unless started with `SKIP_TESTS`. The integration tests share one JVM and database there, so
+  each needs its own user names and ORCIDs.
+- **Only the packaged jar shows some errors:** started with `java -jar`, the system class loader sees
+  only the top level of the jar. The build copies the data files of the CLB `api` there (`pom.xml`).
 - **Design-first:** one markdown per feature under
   `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md`. The live roadmap is **`backlog.md`**
   (it supersedes the older `features.md`).
