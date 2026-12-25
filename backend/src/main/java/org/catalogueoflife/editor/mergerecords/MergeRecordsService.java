@@ -97,6 +97,12 @@ public class MergeRecordsService {
     for (int d : mergedIds) {
       NameUsage du = usages.findByIdInProject(projectId, d);
       if (du == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "usage not in project: " + d);
+      // Merging a name into one of its own descendants would hand the survivor its own ancestors as
+      // children: a cycle, which takes the whole branch out of the tree.
+      if (tree.isDescendant(projectId, d, survivorId)) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "cannot merge " + du.getScientificName()
+            + " into a name below it in the tree: keep the higher one, or move the survivor out first");
+      }
       if (childCount(projectId, d) > 0) survivorReceivesChildren = true;
       if (synonymCount(projectId, d) > 0) survivorReceivesSynonyms = true;
     }

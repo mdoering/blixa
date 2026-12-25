@@ -33,6 +33,9 @@ is recorded in [History](/help/collaborate#history).
 If any of the records has accepted children, the survivor must be an **accepted** name. Accepted
 children can only sit under an accepted name.
 
+A name can't be merged into one that sits below it in the tree, such as a genus into its own
+subgenus. Keep the higher name as the survivor, or move the lower one out first.
+
 ### Example: the duplicate bobcat
 
 The playground has *Lynx rufus* (Schreber, 1777) twice (flaw F3). The [Issues](/help/validation)

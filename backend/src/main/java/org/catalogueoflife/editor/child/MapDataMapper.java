@@ -8,9 +8,9 @@ import org.catalogueoflife.editor.child.dto.MapAreaRecord;
 import org.catalogueoflife.editor.child.dto.MapPointRecord;
 
 // Aggregates distribution + type-specimen data over a focal usage AND its whole subtree, for
-// MapDataService/the map view. `sub` is a recursive walk DOWN the tree via parent_id (the same
-// direction as TreeMapper.isDescendant, just without its status = 'ACCEPTED' filter -- a synonym
-// can never be a parent, so every row below the focal usage is already accepted regardless; the
+// MapDataService/the map view. `sub` is a recursive walk DOWN the tree via parent_id (like
+// TreeMapper.subtreeUsages, just without its status = 'ACCEPTED' filter -- a synonym can never be a
+// parent, so every row below the focal usage is already accepted regardless; the
 // focal usage itself is included whatever its own status is). The `depth < 10000` guard on the
 // recursive member matches every other recursive CTE in this codebase (TreeMapper.findPath,
 // NameUsageMapper.findAncestorGenusName/findClassification, etc.) -- a defensive

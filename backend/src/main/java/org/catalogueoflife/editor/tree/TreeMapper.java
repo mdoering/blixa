@@ -77,31 +77,27 @@ public interface TreeMapper {
       """)
   List<PathNode> findPath(@Param("projectId") int projectId, @Param("id") int id);
 
-  // Is candidateId equal to rootId, or within rootId's accepted subtree? Used by TreeService.move
-  // and NameUsageService's create/update parentId guard to reject a reparent that would create a
-  // cycle: a node can never become a descendant of its own descendant (or of itself). Walks the
-  // FULL parent_id tree (any status) rather than the accepted-only backbone: unassessed
-  // ("provisionally accepted") taxa also carry a parent_id and may nest (unassessed under
-  // unassessed), so an accepted-only recursion would miss a cycle formed through the provisional
-  // layer. For an all-accepted subtree the result is identical. The depth bound is the same
-  // defensive termination guarantee as findPath's.
+  // Is candidateId equal to rootId, or anywhere below it? Every reparent checks this first: a node
+  // can never move under its own descendant (or itself) without creating a cycle. Walks UP from the
+  // candidate, so the cost is the depth of the tree and not the size of rootId's subtree. Follows
+  // parent_id whatever the status, because unassessed ("provisionally accepted") taxa nest too.
+  // UNION (not UNION ALL) drops rows already seen, so the walk ends even inside a cycle.
   @Select("""
-      WITH RECURSIVE sub AS (
-        SELECT project_id, id, 0 AS depth FROM name_usage
-        WHERE project_id = #{projectId} AND id = #{rootId}
-        UNION ALL
-        SELECT n.project_id, n.id, sub.depth + 1 FROM name_usage n
-        JOIN sub ON n.project_id = sub.project_id AND n.parent_id = sub.id
-        WHERE sub.depth < 10000
+      WITH RECURSIVE anc AS (
+        SELECT id, parent_id FROM name_usage
+        WHERE project_id = #{projectId} AND id = #{candidateId}
+        UNION
+        SELECT n.id, n.parent_id FROM name_usage n
+        JOIN anc ON n.project_id = #{projectId} AND n.id = anc.parent_id
       )
-      SELECT EXISTS (SELECT 1 FROM sub WHERE id = #{candidateId})
+      SELECT EXISTS (SELECT 1 FROM anc WHERE id = #{rootId})
       """)
   boolean isDescendant(@Param("projectId") int projectId, @Param("rootId") int rootId,
       @Param("candidateId") int candidateId);
 
   // The accepted subtree rooted at rootId (rootId included), parent-first (recursion depth order)
   // with each sibling level in ordinal order -- the row set for the TextTree subtree export (see
-  // TreeService.buildSubtree). Same accepted-only recursion + depth bound as isDescendant above.
+  // TreeService.buildSubtree). Accepted-only recursion, with the same depth bound as findPath.
   @Select("""
       WITH RECURSIVE sub AS (
         SELECT project_id, id, parent_id, scientific_name, authorship, rank, ordinal, 0 AS depth

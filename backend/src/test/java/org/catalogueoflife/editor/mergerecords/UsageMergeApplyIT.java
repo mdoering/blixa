@@ -267,6 +267,32 @@ class UsageMergeApplyIT extends AbstractPostgresIT {
         .andExpect(jsonPath("$.length()").value(0));
   }
 
+  // Merging a genus into its own subgenus would make the subgenus its own parent and take the whole
+  // branch out of the tree. The other way round is fine.
+  @Test
+  void mergeRejectsAncestorIntoItsDescendant() throws Exception {
+    ensureUser("maOwner");
+    long pid = createProject("maAnc");
+    int genus = createUsage(pid, "Aus", "genus", "ACCEPTED", null);
+    int between = createUsage(pid, "Ausina", "subtribe", "ACCEPTED", genus);
+    int subgenus = createUsage(pid, "Aus", "subgenus", "ACCEPTED", between);
+    int species = createUsage(pid, "Aus bus", "species", "ACCEPTED", subgenus);
+
+    mvc.perform(post("/api/projects/" + pid + "/usages/merge").with(csrf())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(mergeRequest(subgenus, subgenus, genus)))
+        .andExpect(status().isBadRequest());
+    mvc.perform(get("/api/projects/" + pid + "/usages/" + subgenus))
+        .andExpect(jsonPath("$.parentId").value(between));
+
+    mvc.perform(post("/api/projects/" + pid + "/usages/merge").with(csrf())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(mergeRequest(genus, genus, subgenus)))
+        .andExpect(status().isOk());
+    mvc.perform(get("/api/projects/" + pid + "/usages/" + species))
+        .andExpect(jsonPath("$.parentId").value(genus));
+  }
+
   @Test
   void mergeRequiresEditorRole() throws Exception {
     ensureUser("maOwner");
