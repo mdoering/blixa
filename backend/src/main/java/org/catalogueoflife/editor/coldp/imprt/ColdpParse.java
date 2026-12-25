@@ -4,6 +4,8 @@ import com.google.common.base.Splitter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import life.catalogue.parser.BooleanParser;
+import life.catalogue.parser.SafeParser;
 import org.catalogueoflife.editor.name.Status;
 
 // Reverse-vocab helpers for parsing a ColDP archive's TSV string values back into our typed model:
@@ -24,6 +26,15 @@ public final class ColdpParse {
       default -> Status.UNASSESSED;                     // unknown -> UNASSESSED (safest non-accepted)
     };
   }
+  // Whether parseStatus maps this value on purpose, rather than by falling back to UNASSESSED.
+  public static boolean isKnownStatus(String s) {
+    if (s == null || s.isBlank()) return false;
+    return switch (s.trim().toLowerCase(Locale.ROOT)) {
+      case "accepted", "synonym", "ambiguous synonym", "misapplied", "provisionally accepted",
+          "unassessed", "bare", "bare name" -> true;
+      default -> false;
+    };
+  }
   public static <E extends Enum<E>> E parseEnum(Class<E> type, String s) {  // inverse of lower(e)
     if (s == null || s.isBlank()) return null;
     try { return Enum.valueOf(type, s.trim().toUpperCase(Locale.ROOT).replace(' ', '_')); }
@@ -38,6 +49,16 @@ public final class ColdpParse {
   public static Integer intOrNull(String s) {
     if (s == null || s.isBlank()) return null;
     try { return Integer.valueOf(s.trim()); } catch (NumberFormatException e) { return null; }
+  }
+  // Archives write booleans as true/false but also as 1/0, yes/no or t/f: CLB's own BooleanParser
+  // knows those, plus y/n here. Anything it can't read is null (unknown), never false.
+  public static Boolean boolOrNull(String s) {
+    if (s == null || s.isBlank()) return null;
+    return switch (s.trim().toLowerCase(Locale.ROOT)) {
+      case "y" -> Boolean.TRUE;
+      case "n" -> Boolean.FALSE;
+      default -> SafeParser.parse(BooleanParser.PARSER, s.trim()).orNull();
+    };
   }
   // Task 5's TypeMaterial.latitude/longitude: same null/blank/unparseable -> null contract as
   // intOrNull, just for Double (Distribution's own area/areaID stay free-text -- only TypeMaterial's

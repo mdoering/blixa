@@ -141,6 +141,59 @@ class DwcaImportIT extends AbstractPostgresIT {
     assertThat(dists.get(0).get("area").asString()).isEqualTo("Africa");
   }
 
+  // The vocabularies of WoRMS (unaccepted, superseded combination) and ITIS (invalid, not accepted):
+  // a name with a different acceptedNameUsageID is that name's synonym, whatever the status is called.
+  @Test
+  @WithMockUser(username = "dwcaStatus")
+  void linksUnacceptedNamesToTheirAcceptedName() throws Exception {
+    ensureUser("dwcaStatus");
+    String meta = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        + "<archive xmlns=\"http://rs.tdwg.org/dwc/text/\">\n" + core() + "</archive>\n";
+    Map<String, String> files = new LinkedHashMap<>();
+    files.put("meta.xml", meta);
+    files.put("taxa.txt", "taxonID\tscientificName\ttaxonRank\ttaxonomicStatus\tparentNameUsageID\t"
+        + "acceptedNameUsageID\tkingdom\tphylum\tclass\torder\tfamily\tgenus\tnamePublishedInYear\n"
+        + taxon("1", "Aus", "genus", "accepted", "", "1")
+        + taxon("2", "Aus bus", "species", "accepted", "1", "2")
+        + taxon("3", "Xus unus", "species", "unaccepted", "1", "2")
+        + taxon("4", "Xus duo", "species", "superseded combination", "1", "2")
+        + taxon("5", "Xus tres", "species", "invalid", "1", "2")
+        + taxon("6", "Xus quattuor", "species", "not accepted", "1", "2")
+        + taxon("7", "Xus quinque", "species", "", "1", "2")
+        + taxon("8", "Xus sex", "species", "taxon inquirendum", "1", "2")
+        // unaccepted, but the source names no accepted name: must not become a synonym of the genus
+        + taxon("9", "Xus septem", "species", "unaccepted", "1", "")
+        + taxon("10", "Xus octo", "species", "unaccepted", "1", "10"));
+    String started = mvc.perform(multipart("/api/projects/import")
+            .file(new MockMultipartFile("file", "worms.zip", "application/zip", zip(files)))
+            .param("title", "DwcaStatuses").with(csrf()))
+        .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+    JsonNode done = pollUntilTerminal(json.readTree(started).get("id").asLong());
+    assertThat(done.get("status").asString()).as("import result: %s", done).isEqualTo("DONE");
+    int pid = done.get("projectId").asInt();
+    Map<String, JsonNode> byName = usagesByName(pid);
+
+    int bus = byName.get("Aus bus").get("id").asInt();
+    JsonNode syns = json.readTree(mvc.perform(get("/api/projects/" + pid + "/usages/" + bus + "/synonyms"))
+        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+    assertThat(syns).extracting(n -> n.get("scientificName").asString()).containsExactlyInAnyOrder(
+        "Xus unus", "Xus duo", "Xus tres", "Xus quattuor", "Xus quinque", "Xus sex");
+
+    int aus = byName.get("Aus").get("id").asInt();
+    for (String name : new String[] {"Xus septem", "Xus octo"}) {
+      assertThat(byName.get(name).get("status").asString()).as(name).isEqualTo("UNASSESSED");
+      assertThat(byName.get(name).get("parentId").asInt()).as(name).isEqualTo(aus);
+    }
+    assertThat(done.get("issues").size()).as("one issue for the status, not one per name").isEqualTo(1);
+    assertThat(done.get("issues").get(0).get("message").asString())
+        .contains("\"unaccepted\"").contains("2 names imported as Unassessed");
+  }
+
+  private static String taxon(String id, String name, String rank, String status, String parent,
+      String accepted) {
+    return String.join("\t", id, name, rank, status, parent, accepted) + "\t\t\t\t\t\t\t\n";
+  }
+
   private Map<String, JsonNode> usagesByName(int pid) throws Exception {
     JsonNode items = json.readTree(mvc.perform(get("/api/projects/" + pid + "/usages").param("limit", "100"))
         .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("items");

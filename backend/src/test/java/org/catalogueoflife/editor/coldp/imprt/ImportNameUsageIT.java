@@ -184,6 +184,88 @@ class ImportNameUsageIT extends AbstractPostgresIT {
     assertThat(json.readTree(roots).get(0).get("childCount").asInt()).isEqualTo(1);
   }
 
+  // Links that would leave taxa outside the tree: a ring of parents, a parent that is a synonym, a
+  // synonym of itself. Plus 1/0 booleans, a row without an ID and a status nobody knows.
+  @Test
+  @WithMockUser(username = "importBrokenLinksOwner")
+  void keepsTaxaWithBrokenParentLinksInTheTree(@TempDir Path tmp) throws Exception {
+    ensureUser("importBrokenLinksOwner");
+    Path dir = Files.createDirectories(tmp.resolve("archive"));
+    ColdpMetadata.write(dir, new ColdpMetadataDto("Broken Links", null, null, null, null, null));
+    ColdpTsv.writeFile(dir, ColdpTerm.NameUsage, List.of(
+        // 1 -> 3 -> 2 -> 1
+        row(ColdpTerm.ID, "1", ColdpTerm.parentID, "3", ColdpTerm.scientificName, "Aidae",
+            ColdpTerm.rank, "family", ColdpTerm.status, "accepted", ColdpTerm.extinct, "1"),
+        row(ColdpTerm.ID, "2", ColdpTerm.parentID, "1", ColdpTerm.scientificName, "Aus",
+            ColdpTerm.rank, "genus", ColdpTerm.status, "accepted", ColdpTerm.extinct, "0"),
+        row(ColdpTerm.ID, "3", ColdpTerm.parentID, "2", ColdpTerm.scientificName, "Aus bus",
+            ColdpTerm.rank, "species", ColdpTerm.status, "accepted", ColdpTerm.extinct, "maybe"),
+        // a species whose genus is a synonym (of a synonym) of Aus
+        row(ColdpTerm.ID, "4", ColdpTerm.parentID, "5", ColdpTerm.scientificName, "Xus",
+            ColdpTerm.rank, "genus", ColdpTerm.status, "synonym"),
+        row(ColdpTerm.ID, "5", ColdpTerm.parentID, "2", ColdpTerm.scientificName, "Yus",
+            ColdpTerm.rank, "genus", ColdpTerm.status, "synonym"),
+        row(ColdpTerm.ID, "6", ColdpTerm.parentID, "4", ColdpTerm.scientificName, "Xus cus",
+            ColdpTerm.rank, "species", ColdpTerm.status, "accepted"),
+        row(ColdpTerm.ID, "7", ColdpTerm.parentID, "7", ColdpTerm.scientificName, "Zus",
+            ColdpTerm.rank, "genus", ColdpTerm.status, "synonym"),
+        row(ColdpTerm.parentID, "2", ColdpTerm.scientificName, "Aus dus",
+            ColdpTerm.rank, "species", ColdpTerm.status, "weird")));
+    // no taxonID: belongs to no name, in particular not to the one without an ID
+    ColdpTsv.writeFile(dir, ColdpTerm.VernacularName, List.of(
+        row(ColdpTerm.name, "Nobody", ColdpTerm.language, "eng"),
+        row(ColdpTerm.taxonID, "2", ColdpTerm.name, "Somebody", ColdpTerm.preferred, "1")));
+    Path zip = tmp.resolve("archive.zip");
+    ColdpZip.zipFolder(dir, zip);
+
+    String started = mvc.perform(multipart("/api/projects/import").with(csrf())
+            .param("preserveIds", "true").param("idScope", "src")
+            .file(new MockMultipartFile("file", "broken.zip", "application/zip", Files.readAllBytes(zip))))
+        .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+    JsonNode done = pollUntilTerminal(json.readTree(started).get("id").asLong());
+    assertThat(done.get("status").asString()).as("import result: %s", done).isEqualTo("DONE");
+    int pid = done.get("projectId").asInt();
+    List<NameUsage> all = usages.findAllByProject(pid);
+    NameUsage aidae = byName(all, "Aidae");
+    NameUsage aus = byName(all, "Aus");
+    NameUsage yus = byName(all, "Yus");
+    NameUsage noId = byName(all, "Aus dus");
+
+    assertThat(aidae.getParentId()).isNull();
+    assertThat(aus.getParentId()).isEqualTo(aidae.getId());
+    assertThat(byName(all, "Aus bus").getParentId()).isEqualTo(aus.getId());
+    assertThat(byName(all, "Xus cus").getParentId()).isEqualTo(aus.getId());
+    assertThat(synonymAccepted.findAcceptedFor(pid, byName(all, "Xus").getId())).containsExactly(yus.getId());
+    assertThat(synonymAccepted.findAcceptedFor(pid, byName(all, "Zus").getId())).isEmpty();
+
+    assertThat(noId.getParentId()).isEqualTo(aus.getId());
+    assertThat(noId.getStatus()).isEqualTo(Status.UNASSESSED);
+    assertThat(noId.getAlternativeId()).isNullOrEmpty();
+    assertThat(aus.getAlternativeId()).containsExactly("src:2");
+
+    assertThat(extinct(pid, aidae)).isEqualTo("true");
+    assertThat(extinct(pid, aus)).isEqualTo("false");
+    assertThat(extinct(pid, byName(all, "Aus bus"))).isEqualTo("null");
+    JsonNode vernaculars = json.readTree(mvc.perform(
+            get("/api/projects/" + pid + "/usages/" + aus.getId() + "/vernaculars"))
+        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+    assertThat(vernaculars.size()).isEqualTo(1);
+    assertThat(vernaculars.get(0).get("preferred").asBoolean()).isTrue();
+
+    assertThat(done.get("issues")).extracting(i -> i.get("sourceId") + ": " + i.get("message").asString())
+        .containsExactlyInAnyOrder(
+            "null: status \"weird\" can't be mapped — 1 name imported as Unassessed",
+            "\"7\": is its own accepted name — imported without an accepted name",
+            "\"6\": parent 4 is a synonym — placed under its accepted name",
+            "\"1\": is its own ancestor — imported without a parent",
+            "null: taxon null not found");
+  }
+
+  private String extinct(int pid, NameUsage u) throws Exception {
+    return json.readTree(mvc.perform(get("/api/projects/" + pid + "/usages/" + u.getId()))
+        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("extinct").toString();
+  }
+
   @Test
   @WithMockUser(username = "importNameUsageOwner")
   void importsNameUsagesWithTwoPhaseRemapAndStatusInverse(@TempDir Path tmp) throws Exception {

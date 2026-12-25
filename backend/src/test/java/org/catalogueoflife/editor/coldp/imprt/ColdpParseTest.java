@@ -44,6 +44,28 @@ class ColdpParseTest {
   }
 
   @Test
+  void onlyStatusesThatAreMappedOnPurposeAreKnown() {
+    assertThat(ColdpParse.isKnownStatus(" Provisionally Accepted ")).isTrue();
+    assertThat(ColdpParse.isKnownStatus("bare name")).isTrue();
+    assertThat(ColdpParse.isKnownStatus("weird")).isFalse();
+    assertThat(ColdpParse.isKnownStatus(null)).isFalse();
+  }
+
+  @Test
+  void boolOrNullReadsTheUsualSpellings() {
+    for (String s : new String[] {"true", "TRUE", "1", "yes", "Y", "t", " 1 "}) {
+      assertThat(ColdpParse.boolOrNull(s)).as(s).isTrue();
+    }
+    for (String s : new String[] {"false", "False", "0", "no", "N", "f"}) {
+      assertThat(ColdpParse.boolOrNull(s)).as(s).isFalse();
+    }
+    // unreadable is unknown, not false
+    for (String s : new String[] {null, "", " ", "maybe"}) {
+      assertThat(ColdpParse.boolOrNull(s)).as(s).isNull();
+    }
+  }
+
+  @Test
   void parseEnumInvertsLowerForASingleWordConstant() {
     // NomCode.ZOOLOGICAL -> lower() -> "zoological" (NameUsageColdpWriter.write's `code` field).
     assertThat(ColdpParse.parseEnum(NomCode.class, "zoological")).isEqualTo(NomCode.ZOOLOGICAL);

@@ -7,11 +7,14 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import life.catalogue.api.model.VerbatimRecord;
@@ -498,17 +501,11 @@ public class ImportRunService {
   private void loadNameUsages(ColdpReader reader, ImportContext ctx, int userId, boolean preserveIds,
       String idScope, NomCode nomCode) {
     List<Map<ColdpTerm, String>> allRows;
-    // source Name ID -> the Taxon/Synonym row ID that used it (first-wins if a Name is shared),
-    // built by readSplitFormRows below; empty (and therefore a no-op) for the combined form, which
-    // never populates it. See its use resolving split-form basionymID below.
-    Map<String, String> nameIdToUsageSourceId;
     if (reader.hasSchema(ColdpTerm.NameUsage)) {
       allRows = readCombinedRows(reader);
-      nameIdToUsageSourceId = Map.of();
     } else {
-      SplitFormRows split = readSplitFormRows(reader, ctx);
-      allRows = split.rows();
-      nameIdToUsageSourceId = split.nameIdToUsageSourceId();
+      ctx.useSeparateNameIds();
+      allRows = readSplitFormRows(reader, ctx);
     }
 
     Map<String, Map<ColdpTerm, String>> byId = new LinkedHashMap<>();
@@ -544,39 +541,69 @@ public class ImportRunService {
       }
     }
 
-    // Name-ID -> new-usage-id, derived from nameIdToUsageSourceId now that Pass 1 has finished and
-    // ctx.usageIds (source usage id -> new id) is complete. Split-form Name.basionymID is a Name-id,
-    // not a Taxon/Synonym id, so a plain ctx.usageIds lookup for it always misses even for a
-    // perfectly valid archive -- this is the fallback Pass 2 tries next, below.
-    Map<String, Integer> nameIdToUsage = new HashMap<>();
-    for (Map.Entry<String, String> e : nameIdToUsageSourceId.entrySet()) {
-      Integer usageId = ctx.usageIds.get(e.getValue());
-      if (usageId != null) {
-        nameIdToUsage.put(e.getKey(), usageId);
-      }
-    }
+    ctx.unknownStatuses.forEach((status, count) -> ctx.issue("name_usage", null,
+        "status \"" + status + "\" can't be mapped — " + count
+            + (count == 1 ? " name" : " names") + " imported as Unassessed"));
 
     // Pass 2: every usage now exists, so parent_id (a taxon -- accepted or unassessed) or a
     // synonym_accepted link (synonym/misapplied) can finally be resolved, and basionymID can finally
     // be resolved into a `basionym` name_relation; a dangling reference is surfaced as an ImportIssue
-    // rather than failing the whole import. basionymID additionally falls back to nameIdToUsage
-    // (split form only -- see above); parentID never does, since a split-form parentID/taxonID is
-    // already a Taxon/Synonym id, resolved by ctx.usageIds directly exactly like the combined form.
+    // rather than failing the whole import. The links are resolved for all rows before any is
+    // written, because whether a parent is usable depends on the other rows: it may be a synonym, or
+    // a descendant of the very taxon that names it.
+    Map<Integer, Integer> linkTo = new HashMap<>(); // taxon -> parent, synonym -> accepted name
+    for (Pending p : pending) {
+      Integer id = p.usage().getId();
+      String rowId = p.row().get(ColdpTerm.ID);
+      Integer target = resolveUsageRef(ctx.usageIds::get, p.row().get(ColdpTerm.parentID), "parent",
+          rowId, ctx);
+      if (target != null && target.equals(id)) {
+        // Some databases mark a root by naming it as its own parent (name_usage_not_own_parent).
+        ctx.issue("name_usage", rowId, p.usage().getStatus().isTaxon()
+            ? "is its own parent — imported without a parent"
+            : "is its own accepted name — imported without an accepted name");
+      } else if (target != null) {
+        linkTo.put(id, target);
+      }
+    }
+    Map<Integer, Integer> parentOf = new HashMap<>(); // taxon -> parent taxon
+    for (Pending p : pending) {
+      Integer id = p.usage().getId();
+      Integer parent = linkTo.get(id);
+      if (parent == null || !p.usage().getStatus().isTaxon()) {
+        continue;
+      }
+      if (!ctx.taxonUsageIds.contains(parent)) {
+        // A taxon hanging off a synonym would be in no tree at all: it belongs under the name that
+        // synonym stands for.
+        parent = acceptedTaxon(parent, linkTo, ctx);
+        if (id.equals(parent)) {
+          parent = null;
+        }
+        ctx.issue("name_usage", p.row().get(ColdpTerm.ID),
+            "parent " + p.row().get(ColdpTerm.parentID) + " is a synonym — "
+                + (parent == null ? "imported without a parent" : "placed under its accepted name"));
+      }
+      if (parent != null) {
+        parentOf.put(id, parent);
+      }
+    }
+    Set<Integer> cycleBreakers = cycleBreakers(parentOf);
+
     for (Pending p : pending) {
       Map<ColdpTerm, String> row = p.row();
       String rowId = row.get(ColdpTerm.ID);
-      Integer basionymNewId =
-          resolveUsageRef(ctx, nameIdToUsage, row.get(ColdpTerm.basionymID), "basionym", rowId);
+      Integer basionymNewId = resolveUsageRef(ctx::usageByNameId, row.get(ColdpTerm.basionymID),
+          "basionym", rowId, ctx);
       if (p.usage().getStatus().isTaxon()) {
-        Integer parentNewId = resolveUsageRef(ctx, null, row.get(ColdpTerm.parentID), "parent", rowId);
-        // Some databases mark a root by naming it as its own parent (name_usage_not_own_parent).
-        if (parentNewId != null && parentNewId.equals(p.usage().getId())) {
-          ctx.issue("name_usage", rowId, "is its own parent — imported without a parent");
+        Integer parentNewId = parentOf.get(p.usage().getId());
+        if (cycleBreakers.contains(p.usage().getId())) {
+          ctx.issue("name_usage", rowId, "is its own ancestor — imported without a parent");
           parentNewId = null;
         }
         usages.updateHierarchy(ctx.projectId, p.usage().getId(), parentNewId, userId);
       } else {
-        Integer acceptedNewId = resolveUsageRef(ctx, null, row.get(ColdpTerm.parentID), "parent", rowId);
+        Integer acceptedNewId = linkTo.get(p.usage().getId());
         usages.updateHierarchy(ctx.projectId, p.usage().getId(), null, userId);
         if (acceptedNewId != null) {
           synonymAccepted.link(ctx.projectId, p.usage().getId(), acceptedNewId, 0);
@@ -612,11 +639,44 @@ public class ImportRunService {
     }
   }
 
+  // The taxon a synonym stands for, following synonyms of synonyms; null if that leads nowhere.
+  private static Integer acceptedTaxon(Integer synonymId, Map<Integer, Integer> linkTo, ImportContext ctx) {
+    Set<Integer> seen = new HashSet<>();
+    Integer id = synonymId;
+    while (id != null && !ctx.taxonUsageIds.contains(id)) {
+      id = seen.add(id) ? linkTo.get(id) : null;
+    }
+    return id;
+  }
+
+  // Taxa that are their own ancestor would be cut off from every root, invisible in the tree, and
+  // endless to any walk up it. Returns one taxon per cycle to import without a parent, which turns
+  // the rest of that cycle into its ordinary descendants: the lowest id, i.e. the first row in the
+  // archive. Each taxon has at most one parent, so one walk that never revisits a node finds them all.
+  static Set<Integer> cycleBreakers(Map<Integer, Integer> parentOf) {
+    Set<Integer> breakers = new HashSet<>();
+    Map<Integer, Integer> walkOf = new HashMap<>(); // node -> the start of the walk that reached it
+    for (Integer start : parentOf.keySet()) {
+      Integer id = start;
+      while (id != null && walkOf.putIfAbsent(id, start) == null) {
+        id = parentOf.get(id);
+      }
+      if (id != null && start.equals(walkOf.get(id))) { // back on this walk's own path: a new cycle
+        Integer first = id;
+        for (Integer n = parentOf.get(id); !n.equals(id); n = parentOf.get(n)) {
+          first = Math.min(first, n);
+        }
+        breakers.add(first);
+      }
+    }
+    return breakers;
+  }
+
   // Task 5: loads the 7 taxon/name child-entity files, called AFTER loadNameUsages so ctx.usageIds
   // is complete for every usage the archive could possibly reference. TypeMaterial + NameRelation
-  // key off the NAME (ColdpTerm.nameID = the usage id, since our model collapses name+taxon into one
-  // row -- see NameUsage's class doc); the other five (Distribution/VernacularName/Media/
-  // SpeciesEstimate/TaxonProperty) key off the TAXON (ColdpTerm.taxonID = the usage id) -- exactly
+  // key off the NAME (ColdpTerm.nameID, resolved through ctx.usageByNameId: our model collapses
+  // name+taxon into one row, but an archive with separate Name and Taxon files does not); the other
+  // five (Distribution/VernacularName/Media/SpeciesEstimate/TaxonProperty) key off the TAXON (ColdpTerm.taxonID = the usage id) -- exactly
   // which FK column a file uses is fixed by ColdpTerm.RESOURCES, not a per-writer/-reader choice; see
   // ChildColdpWriter's javadoc, which every one of the 7 loaders below inverts field-for-field, row
   // method by row method. Every insert here bypasses AbstractChildEntityService/the individual
@@ -652,7 +712,7 @@ public class ImportRunService {
     reader.stream(ColdpTerm.TypeMaterial).forEach(rec -> {
       String rowId = rec.get(ColdpTerm.ID);
       String nameSrc = rec.get(ColdpTerm.nameID);
-      Integer usageId = ctx.usageIds.get(nameSrc);
+      Integer usageId = ctx.usageByNameId(nameSrc);
       if (usageId == null) {
         ctx.issue(TYPE_MATERIAL_ENTITY, rowId, "name " + nameSrc + " not found");
         return;
@@ -714,9 +774,8 @@ public class ImportRunService {
   }
 
   // Inverts ChildColdpWriter.vernacularRow. taxonID (see loadChildEntities' javadoc); no ID column
-  // (see loadDistribution). `preferred` inverts str(Boolean) the same way Task 4's extinct column
-  // does (u.setExtinct in insertPrimaryUsage): null stays null, any non-null string goes through
-  // Boolean.valueOf.
+  // (see loadDistribution). `preferred` is read like Task 4's extinct column (u.setExtinct in
+  // insertPrimaryUsage), through ColdpParse.boolOrNull.
   private void loadVernacular(ColdpReader reader, ImportContext ctx, int userId) {
     if (!reader.hasSchema(ColdpTerm.VernacularName)) {
       return;
@@ -734,13 +793,12 @@ public class ImportRunService {
             "taxon " + taxonSrc + " is not accepted — vernacular skipped");
         return;
       }
-      String preferredStr = rec.get(ColdpTerm.preferred);
       VernacularRequest r = new VernacularRequest(
           rec.get(ColdpTerm.name),
           rec.get(ColdpTerm.language),
           rec.get(ColdpTerm.country),
           rec.get(ColdpTerm.sex),
-          preferredStr == null ? null : Boolean.valueOf(preferredStr),
+          ColdpParse.boolOrNull(rec.get(ColdpTerm.preferred)),
           resolveRef(ctx, VERNACULAR_ENTITY, rowId, rec.get(ColdpTerm.referenceID)),
           rec.get(ColdpTerm.remarks),
           null);
@@ -824,13 +882,13 @@ public class ImportRunService {
     reader.stream(ColdpTerm.NameRelation).forEach(rec -> {
       String rowId = rec.get(ColdpTerm.ID);
       String nameSrc = rec.get(ColdpTerm.nameID);
-      Integer usageId = ctx.usageIds.get(nameSrc);
+      Integer usageId = ctx.usageByNameId(nameSrc);
       if (usageId == null) {
         ctx.issue(NAME_RELATION_ENTITY, rowId, "name " + nameSrc + " not found");
         return;
       }
       String relatedSrc = rec.get(ColdpTerm.relatedNameID);
-      Integer relatedUsageId = relatedSrc == null ? null : ctx.usageIds.get(relatedSrc);
+      Integer relatedUsageId = relatedSrc == null ? null : ctx.usageByNameId(relatedSrc);
       if (relatedUsageId == null) {
         ctx.issue(NAME_RELATION_ENTITY, rowId,
             relatedSrc == null ? "missing relatedNameID" : "relatedNameID " + relatedSrc + " not found");
@@ -941,15 +999,14 @@ public class ImportRunService {
     u.setPublishedInPage(row.get(ColdpTerm.namePublishedInPage));
     u.setPublishedInPageLink(row.get(ColdpTerm.namePublishedInPageLink));
     u.setGender(ColdpParse.parseEnum(Gender.class, row.get(ColdpTerm.gender)));
-    String genderAgreementStr = row.get(ColdpTerm.genderAgreement);
-    u.setGenderAgreement(genderAgreementStr == null ? null : Boolean.valueOf(genderAgreementStr));
+    u.setGenderAgreement(ColdpParse.boolOrNull(row.get(ColdpTerm.genderAgreement)));
     u.setEtymology(row.get(ColdpTerm.etymology));
     u.setNomStatus(ColdpParse.parseEnum(NomStatus.class, row.get(ColdpTerm.nameStatus)));
     u.setOrdinal(ColdpParse.intOrNull(row.get(ColdpTerm.ordinal)));
     u.setRemarks(row.get(ColdpTerm.remarks));
 
     List<String> altIds = new ArrayList<>(ColdpParse.csv(row.get(ColdpTerm.alternativeID)));
-    if (preserveIds) {
+    if (preserveIds && row.get(ColdpTerm.ID) != null) {
       String curie = idScope + ":" + row.get(ColdpTerm.ID);
       if (!altIds.contains(curie)) {
         altIds.add(curie);
@@ -957,15 +1014,18 @@ public class ImportRunService {
     }
     u.setAlternativeId(altIds.isEmpty() ? null : altIds);
 
-    Status status = ColdpParse.parseStatus(row.get(ColdpTerm.status));
+    String sourceStatus = row.get(ColdpTerm.status);
+    Status status = ColdpParse.parseStatus(sourceStatus);
     u.setStatus(status == null ? Status.UNASSESSED : status);
+    if (status != null && !ColdpParse.isKnownStatus(sourceStatus)) {
+      ctx.unknownStatuses.merge(sourceStatus.trim(), 1, Integer::sum);
+    }
 
     // extinct/environment/temporalRange* live in taxon_info and apply only to taxa -- taxonRow is
     // the only NameUsageColdpWriter branch that writes them (synonymRows never does), so only a
     // taxon row (accepted or unassessed) is allowed to populate them here.
     if (u.getStatus().isTaxon()) {
-      String extinctStr = row.get(ColdpTerm.extinct);
-      u.setExtinct(extinctStr == null ? null : Boolean.valueOf(extinctStr));
+      u.setExtinct(ColdpParse.boolOrNull(row.get(ColdpTerm.extinct)));
       List<Environment> envs = ColdpParse.csv(row.get(ColdpTerm.environment)).stream()
           .map(e -> ColdpParse.parseEnum(Environment.class, e))
           .filter(Objects::nonNull)
@@ -1034,10 +1094,17 @@ public class ImportRunService {
     // See loadReferences' identical duplicate-ID diagnostic; here a shadowed source id means any
     // later parentID/basionymID/taxonID/nameID reference to the earlier row resolves to this one
     // instead (Pass 2 and every Task 5 child loader consult ctx.usageIds the same way).
-    if (usageSrcId != null && ctx.usageIds.containsKey(usageSrcId)) {
-      ctx.issue("name_usage", usageSrcId, "duplicate ID — later row shadows earlier in cross-references");
+    // A row without an ID can't be referenced at all. In an archive with separate files a Synonym
+    // may share its ID with a Taxon: they are separate id spaces, and only the taxon is ever
+    // referenced by it (taxonID/parentID), so the taxon -- loaded first -- keeps it.
+    boolean taken = ctx.usageIds.containsKey(usageSrcId);
+    if (usageSrcId != null && !(taken && ctx.hasSeparateNameIds() && !u.getStatus().isTaxon())) {
+      if (taken) {
+        ctx.issue("name_usage", usageSrcId, "duplicate ID — later row shadows earlier in cross-references");
+      }
+      ctx.usageIds.put(usageSrcId, u.getId());
     }
-    ctx.usageIds.put(usageSrcId, u.getId());
+    ctx.putNameId(row.get(ColdpTerm.nameID), u.getId());
     if (u.getStatus().isTaxon()) {
       ctx.taxonUsageIds.add(u.getId());
     }
@@ -1052,19 +1119,14 @@ public class ImportRunService {
 
   // Pass-2 helper: resolves a row's parentID/basionymID source-id string to the new id Pass 1
   // allocated for it, or issues a dangling-reference ImportIssue and returns null (a bad/missing
-  // reference in the archive is surfaced, never fatal to the rest of the import). `fallback`, when
-  // non-null, is tried only after a plain ctx.usageIds miss -- used for split-form basionymID (see
-  // loadNameUsages' nameIdToUsage); every other caller passes null, so a miss there is always a
-  // genuine dangling reference.
-  private Integer resolveUsageRef(ImportContext ctx, Map<String, Integer> fallback, String sourceId,
-      String kind, String rowId) {
+  // reference in the archive is surfaced, never fatal to the rest of the import). `ids` is the id
+  // space the column points into: a parentID names a usage, a basionymID names a NAME.
+  private Integer resolveUsageRef(Function<String, Integer> ids, String sourceId, String kind,
+      String rowId, ImportContext ctx) {
     if (sourceId == null || sourceId.isBlank()) {
       return null;
     }
-    Integer newId = ctx.usageIds.get(sourceId);
-    if (newId == null && fallback != null) {
-      newId = fallback.get(sourceId);
-    }
+    Integer newId = ids.apply(sourceId);
     if (newId == null) {
       ctx.issue("name_usage", rowId, kind + " " + sourceId + " not found");
     }
@@ -1102,26 +1164,18 @@ public class ImportRunService {
     return row;
   }
 
-  // readSplitFormRows' return: the synthesized combined rows, plus the source Name-ID -> source
-  // Taxon/Synonym-ID side index loadNameUsages needs to resolve a split-form Name.basionymID (see
-  // its nameIdToUsage / Fix-3 comment there) -- Name.basionymID is a Name-id, but ctx.usageIds is
-  // keyed by Taxon/Synonym ids, so that side index is the only way to bridge the two.
-  private record SplitFormRows(List<Map<ColdpTerm, String>> rows, Map<String, String> nameIdToUsageSourceId) {}
-
   // Split-form synthesis (design brief Step 7): the archive has Name+Taxon(+Synonym) instead of a
   // combined NameUsage file. Our model is combined, so every Taxon/Synonym row is joined to its
   // Name (via nameID) into one synthetic combined row under the same USAGE_ROW_TERMS keys
   // readCombinedRows uses -- a Name shared by N usages therefore correctly yields N separate
   // name_usage rows, one per Taxon/Synonym row that references it. A dangling nameID (no matching
-  // Name row) is surfaced as an ImportIssue and that Taxon/Synonym row is skipped. Also records,
-  // first-wins, each Name's own ID against the ID of the first Taxon/Synonym row that used it, so
-  // loadNameUsages can later resolve a basionymID that points at a Name rather than a usage.
-  private SplitFormRows readSplitFormRows(ColdpReader reader, ImportContext ctx) {
+  // Name row) is surfaced as an ImportIssue and that Taxon/Synonym row is skipped. The row
+  // also keeps its nameID, so that insertPrimaryUsage can record which usage a Name became.
+  private List<Map<ColdpTerm, String>> readSplitFormRows(ColdpReader reader, ImportContext ctx) {
     Map<String, VerbatimRecord> namesById = new HashMap<>();
     reader.stream(ColdpTerm.Name).forEach(r -> namesById.put(r.get(ColdpTerm.ID), r));
 
     List<Map<ColdpTerm, String>> rows = new ArrayList<>();
-    Map<String, String> nameIdToUsageSourceId = new HashMap<>();
     reader.stream(ColdpTerm.Taxon).forEach(r -> {
       String nameId = r.get(ColdpTerm.nameID);
       VerbatimRecord nameRec = namesById.get(nameId);
@@ -1129,7 +1183,6 @@ public class ImportRunService {
         ctx.issue("name_usage", r.get(ColdpTerm.ID), "nameID " + nameId + " not found in Name.tsv");
         return;
       }
-      nameIdToUsageSourceId.putIfAbsent(nameId, r.get(ColdpTerm.ID));
       rows.add(synthesizeUsageRow(nameRec, r, false));
     });
     if (reader.hasSchema(ColdpTerm.Synonym)) {
@@ -1140,11 +1193,10 @@ public class ImportRunService {
           ctx.issue("name_usage", r.get(ColdpTerm.ID), "nameID " + nameId + " not found in Name.tsv");
           return;
         }
-        nameIdToUsageSourceId.putIfAbsent(nameId, r.get(ColdpTerm.ID));
         rows.add(synthesizeUsageRow(nameRec, r, true));
       });
     }
-    return new SplitFormRows(rows, nameIdToUsageSourceId);
+    return rows;
   }
 
   // Joins one Name row with the Taxon/Synonym row using it: name-level columns come from `nameRec`
@@ -1160,13 +1212,14 @@ public class ImportRunService {
       boolean isSynonym) {
     Map<ColdpTerm, String> row = new LinkedHashMap<>();
     row.put(ColdpTerm.ID, usageRec.get(ColdpTerm.ID));
+    row.put(ColdpTerm.nameID, usageRec.get(ColdpTerm.nameID));
     row.put(ColdpTerm.parentID, isSynonym ? usageRec.get(ColdpTerm.taxonID) : usageRec.get(ColdpTerm.parentID));
     row.put(ColdpTerm.basionymID, nameRec.get(ColdpTerm.basionymID));
     if (isSynonym) {
       String synStatus = usageRec.get(ColdpTerm.status);
       row.put(ColdpTerm.status, synStatus == null ? "synonym" : synStatus);
     } else {
-      boolean provisional = Boolean.parseBoolean(usageRec.get(ColdpTerm.provisional));
+      boolean provisional = Boolean.TRUE.equals(ColdpParse.boolOrNull(usageRec.get(ColdpTerm.provisional)));
       row.put(ColdpTerm.status, provisional ? "provisionally accepted" : "accepted");
     }
     row.put(ColdpTerm.scientificName, nameRec.get(ColdpTerm.scientificName));

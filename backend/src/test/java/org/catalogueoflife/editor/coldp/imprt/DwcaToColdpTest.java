@@ -31,6 +31,14 @@ class DwcaToColdpTest {
   }
 
   @Test
+  void readsTheVocabulariesOfWormsAndItis() {
+    for (String s : new String[] {"unaccepted", "superseded combination", "junior subjective synonym",
+        "invalid", "not accepted"}) {
+      assertThat(DwcaToColdp.normalizeStatus(s)).as(s).isEqualTo("synonym");
+    }
+  }
+
+  @Test
   void blankOrUnknownIsNull() {
     assertThat(DwcaToColdp.normalizeStatus(null)).isNull();
     assertThat(DwcaToColdp.normalizeStatus("")).isNull();

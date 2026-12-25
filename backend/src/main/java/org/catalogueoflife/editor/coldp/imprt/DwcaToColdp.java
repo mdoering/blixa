@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import life.catalogue.coldp.ColdpTerm;
+import life.catalogue.parser.SafeParser;
+import life.catalogue.parser.TaxonomicStatusParser;
 import org.catalogueoflife.editor.coldp.io.ColdpMetadata;
 import org.catalogueoflife.editor.coldp.io.ColdpMetadata.ColdpMetadataDto;
 import org.catalogueoflife.editor.coldp.io.ColdpTsv;
@@ -129,8 +131,23 @@ public class DwcaToColdp {
     put(row, ColdpTerm.namePublishedInYear, core.value(DwcTerm.namePublishedInYear));
     put(row, ColdpTerm.remarks, core.value(DwcTerm.taxonRemarks));
 
-    String coldpStatus = normalizeStatus(core.value(DwcTerm.taxonomicStatus));
-    put(row, ColdpTerm.status, coldpStatus);
+    String sourceStatus = core.value(DwcTerm.taxonomicStatus);
+    String coldpStatus = normalizeStatus(sourceStatus);
+    // A name that is accepted itself often points at its own id here; only another one means anything.
+    String acceptedId = core.value(DwcTerm.acceptedNameUsageID);
+    if (isBlank(acceptedId) || acceptedId.trim().equals(row.get(ColdpTerm.ID))) {
+      acceptedId = null;
+    }
+    if (coldpStatus == null && acceptedId != null) {
+      // The source has a different accepted name for this one, whatever it calls the status.
+      coldpStatus = "synonym";
+    } else if ("synonym".equals(coldpStatus) && acceptedId == null && !saysSynonym(sourceStatus)) {
+      // Merely "unaccepted", "invalid" etc. (WoRMS, ITIS) without saying in favour of what: not a
+      // synonym of anything, least of all of its parent. Stays in the tree as an unmapped status.
+      coldpStatus = null;
+    }
+    // An unmapped status goes through as it is: the importer makes it UNASSESSED and reports it.
+    put(row, ColdpTerm.status, coldpStatus == null ? sourceStatus : coldpStatus);
     boolean accepted = coldpStatus == null || coldpStatus.equals("accepted")
         || coldpStatus.equals("provisionally accepted");
 
@@ -138,7 +155,7 @@ public class DwcaToColdp {
     // acceptedNameUsageID (the importer turns a non-accepted row's parentID into a synonym link).
     String parentLink = accepted
         ? core.value(DwcTerm.parentNameUsageID)
-        : firstNonBlank(core.value(DwcTerm.acceptedNameUsageID), core.value(DwcTerm.parentNameUsageID));
+        : firstNonBlank(acceptedId, core.value(DwcTerm.parentNameUsageID));
     if (isBlank(parentLink) && accepted) {
       // Flat fallback: no explicit parent -> synthesize a classification chain from the rank columns.
       parentLink = classifier.flatParent(core, core.value(DwcTerm.taxonRank));
@@ -148,7 +165,9 @@ public class DwcaToColdp {
   }
 
   // DwC taxonomicStatus is free-ish; fold it into the ColDP vocab ColdpParse.parseStatus accepts.
-  // A blank/unknown value returns null -> the importer defaults the usage to UNASSESSED.
+  // Compound values are recognised by the word they contain, everything else by CLB's own
+  // dictionary, which knows what the big sources write ("unaccepted" and "superseded combination"
+  // in WoRMS, "invalid" and "not accepted" in ITIS). A blank or unknown value returns null.
   static String normalizeStatus(String dwc) {
     if (isBlank(dwc)) {
       return null;
@@ -157,17 +176,25 @@ public class DwcaToColdp {
     if (s.contains("misapplied")) {
       return "misapplied";
     }
-    if (s.contains("synonym")) {
+    if (saysSynonym(s)) {
       return "synonym";
-    }
-    if (s.equals("accepted") || s.equals("valid")) {
-      return "accepted";
     }
     if (s.contains("provisional") || s.contains("doubtful") || s.contains("unassessed")
         || s.contains("interim")) {
       return "provisionally accepted";
     }
-    return null;
+    var parsed = SafeParser.parse(TaxonomicStatusParser.PARSER, s).orNull();
+    return parsed == null ? null : switch (parsed.val) {
+      case ACCEPTED -> "accepted";
+      case PROVISIONALLY_ACCEPTED -> "provisionally accepted";
+      case SYNONYM, AMBIGUOUS_SYNONYM -> "synonym";
+      case MISAPPLIED -> "misapplied";
+      case BARE_NAME -> null;
+    };
+  }
+
+  private static boolean saysSynonym(String status) {
+    return status.toLowerCase(Locale.ROOT).contains("synonym");
   }
 
   private Map<ColdpTerm, String> vernacularRow(String taxonId, Record r) {
@@ -292,10 +319,6 @@ public class DwcaToColdp {
   }
 
   private static boolean isTrue(String s) {
-    if (isBlank(s)) {
-      return false;
-    }
-    String v = s.trim().toLowerCase(Locale.ROOT);
-    return v.equals("true") || v.equals("1") || v.equals("yes") || v.equals("y");
+    return Boolean.TRUE.equals(ColdpParse.boolOrNull(s));
   }
 }

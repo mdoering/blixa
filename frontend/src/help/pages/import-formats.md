@@ -68,6 +68,13 @@ For bigger checklists, ask the Blixa administrators.
 that points to a missing row, a duplicate `ID`, or a vernacular name attached to a synonym. The
 rest of the import still goes ahead.
 
+Blixa also repairs parent links that would leave names outside the tree, and lists each one:
+
+- A name that is its own parent, or its own ancestor through a ring of `parentID`s, is imported
+  without a parent. In a ring, that is the name that comes first in the file.
+- An accepted or unassessed name whose parent is a synonym is placed under that synonym's accepted
+  name.
+
 If the import fails, **no project is created**: the modal shows **Import failed** and the reason.
 Fix the file and import it again.
 
@@ -110,6 +117,8 @@ Good to know:
 - `basionymID` becomes a *basionym* relation on the **Relations** tab.
 - `nameStatus` and the other vocabulary columns keep only values from the ColDP vocabularies. Blixa
   drops any other text.
+- Yes/no columns such as `extinct` can be written as `true`/`false`, `1`/`0`, `yes`/`no`, `y`/`n` or
+  `t`/`f`. Any other value is left empty.
 
 ### Taxonomic status
 
@@ -122,6 +131,9 @@ Good to know:
 | `bare name` | Unassessed |
 | empty or anything else | Unassessed |
 
+A status Blixa doesn't know is listed once under the import issues, with the number of names that
+have it.
+
 Unassessed names stay in the tree at their `parentID`, but the Tree hides them until you switch on
 **Show unassessed**. See [Unassessed names](/help/build-the-tree#unassessed-names).
 
@@ -130,6 +142,10 @@ Unassessed names stay in the tree at their `parentID`, but the Tree hides them u
 If the archive has separate `Name.tsv`, `Taxon.tsv` and `Synonym.tsv` files instead of
 `NameUsage.tsv`, Blixa combines them into one name usage per taxon or synonym row:
 
+- `nameID`, `relatedNameID` and `basionymID` are read as IDs from `Name.tsv`; `taxonID` and `parentID`
+  as IDs from `Taxon.tsv`. The same number can mean different records in the two files.
+- If several taxa or synonyms share one name, its type material and name relations are attached to
+  the first of them.
 - A taxon with `provisional` = `true` becomes **Unassessed**. Every other taxon becomes Accepted.
 - A synonym takes its accepted name from `taxonID`. If it has no `status`, it is read as
   `synonym`.
@@ -211,13 +227,20 @@ Blixa ignores the archive's EML metadata. Fill in the project metadata after the
 |---|---|
 | `misapplied` | Misapplied |
 | `synonym` (e.g. `homotypicSynonym`, `proparte synonym`) | Synonym |
-| exactly `accepted` or `valid` | Accepted |
 | `provisional`, `doubtful`, `unassessed` or `interim` | Unassessed |
-| empty or anything else | Unassessed |
 
-If an archive has no `taxonomicStatus` column, **every name is imported as Unassessed**, so the
-Tree looks empty until you switch on **Show unassessed**. To accept them in one go, use **Accept
-subtree…** on the top taxon (see [Accept unassessed names](/help/build-the-tree#accept-unassessed-names)).
+Any other value is looked up in the ChecklistBank vocabulary:
+
+| `taxonomicStatus` is, for example | Blixa status |
+|---|---|
+| `accepted`, `valid` | Accepted |
+| `unaccepted`, `superseded combination` (WoRMS), `invalid`, `not accepted` (ITIS) | Synonym of `acceptedNameUsageID`. Unassessed if that is empty or the name itself |
+| empty or unknown | Synonym if `acceptedNameUsageID` is another name, otherwise Unassessed |
+
+If an archive has no `taxonomicStatus` column, **every name without a different
+`acceptedNameUsageID` is imported as Unassessed**, so the Tree looks empty until you switch on
+**Show unassessed**. To accept them in one go, use **Accept subtree…** on the top taxon (see
+[Accept unassessed names](/help/build-the-tree#accept-unassessed-names)).
 
 ### Extensions
 

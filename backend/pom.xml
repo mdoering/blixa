@@ -177,6 +177,15 @@
       <groupId>org.catalogueoflife</groupId>
       <artifactId>reference</artifactId>
     </dependency>
+    <!-- CLB dictionaries for free-text values in imported archives (BooleanParser, TaxonomicStatusParser). -->
+    <dependency>
+      <groupId>org.catalogueoflife</groupId>
+      <artifactId>parser</artifactId>
+      <exclusions>
+        <!-- same as for nomenclature below -->
+        <exclusion><groupId>org.gbif.nameparser</groupId><artifactId>name-parser-rust</artifactId></exclusion>
+      </exclusions>
+    </dependency>
     <!-- CLB nomenclature module: name relation / homotypic grouping logic over life.catalogue.api.model.Name. -->
     <dependency>
       <groupId>org.catalogueoflife</groupId>

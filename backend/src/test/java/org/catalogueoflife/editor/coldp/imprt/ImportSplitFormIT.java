@@ -261,4 +261,82 @@ class ImportSplitFormIT extends AbstractPostgresIT {
           .doesNotContain("basionym");
     }
   }
+
+  // Name, Taxon and Synonym ids are three id spaces. Databases export all of them as plain counters,
+  // so they overlap without meaning the same: here taxon 1 is name 2, taxon 2 is name 1, and there is
+  // both a taxon 1 and a synonym 1. nameID, relatedNameID and basionymID must resolve as Name ids and
+  // taxonID and parentID as Taxon ids. The second synonym has no ID at all, which ColDP allows.
+  @Test
+  @WithMockUser(username = "importSplitFormOverlapOwner")
+  void keepsOverlappingNameAndTaxonIdsApart(@TempDir Path tmp) throws Exception {
+    ensureUser("importSplitFormOverlapOwner");
+    Path dir = Files.createDirectories(tmp.resolve("archive"));
+    ColdpMetadata.write(dir, new ColdpMetadataDto("Split Form Overlap", null, null, null, null, null));
+    ColdpTsv.writeFile(dir, ColdpTerm.Name, List.of(
+        row(ColdpTerm.ID, "1", ColdpTerm.scientificName, "Aus bus", ColdpTerm.rank, "species",
+            ColdpTerm.basionymID, "4"),
+        row(ColdpTerm.ID, "2", ColdpTerm.scientificName, "Aus", ColdpTerm.rank, "genus"),
+        row(ColdpTerm.ID, "3", ColdpTerm.scientificName, "Xus cus", ColdpTerm.rank, "species"),
+        row(ColdpTerm.ID, "4", ColdpTerm.scientificName, "Xus bus", ColdpTerm.rank, "species"),
+        row(ColdpTerm.ID, "5", ColdpTerm.scientificName, "Aus dus", ColdpTerm.rank, "species")));
+    ColdpTsv.writeFile(dir, ColdpTerm.Taxon, List.of(
+        row(ColdpTerm.ID, "1", ColdpTerm.nameID, "2"),
+        row(ColdpTerm.ID, "2", ColdpTerm.nameID, "1", ColdpTerm.parentID, "1"),
+        row(ColdpTerm.ID, "4", ColdpTerm.nameID, "5", ColdpTerm.parentID, "1",
+            ColdpTerm.provisional, "1")));
+    ColdpTsv.writeFile(dir, ColdpTerm.Synonym, List.of(
+        row(ColdpTerm.ID, "1", ColdpTerm.nameID, "3", ColdpTerm.taxonID, "2"),
+        row(ColdpTerm.nameID, "4", ColdpTerm.taxonID, "2")));
+    ColdpTsv.writeFile(dir, ColdpTerm.TypeMaterial, List.of(
+        row(ColdpTerm.ID, "tm1", ColdpTerm.nameID, "1", ColdpTerm.citation, "type of Aus bus"),
+        row(ColdpTerm.ID, "tm2", ColdpTerm.nameID, "4", ColdpTerm.citation, "type of Xus bus"),
+        row(ColdpTerm.ID, "tm3", ColdpTerm.nameID, "99", ColdpTerm.citation, "type of nothing")));
+    ColdpTsv.writeFile(dir, ColdpTerm.NameRelation, List.of(
+        row(ColdpTerm.nameID, "3", ColdpTerm.relatedNameID, "1", ColdpTerm.type, "later homonym")));
+    ColdpTsv.writeFile(dir, ColdpTerm.Distribution, List.of(
+        row(ColdpTerm.taxonID, "1", ColdpTerm.area, "range of Aus")));
+    Path zip = tmp.resolve("archive.zip");
+    ColdpZip.zipFolder(dir, zip);
+
+    String started = mvc.perform(multipart("/api/projects/import").with(csrf())
+            .file(new MockMultipartFile("file", "overlap.zip", "application/zip", Files.readAllBytes(zip))))
+        .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+    JsonNode done = pollUntilTerminal(json.readTree(started).get("id").asLong());
+    assertThat(done.get("status").asString()).as("import result: %s", done).isEqualTo("DONE");
+    int pid = done.get("projectId").asInt();
+    List<NameUsage> all = usages.findAllByProject(pid);
+    NameUsage aus = byName(all, "Aus");
+    NameUsage ausBus = byName(all, "Aus bus");
+    NameUsage xusCus = byName(all, "Xus cus");
+    NameUsage xusBus = byName(all, "Xus bus");
+
+    assertThat(ausBus.getParentId()).isEqualTo(aus.getId());
+    assertThat(byName(all, "Aus dus").getParentId()).isEqualTo(aus.getId());
+    assertThat(byName(all, "Aus dus").getStatus()).isEqualTo(Status.UNASSESSED);
+    assertThat(synonymAccepted.findSynonymsOf(pid, ausBus.getId()))
+        .containsExactlyInAnyOrder(xusCus.getId(), xusBus.getId());
+
+    assertThat(childValues(pid, ausBus, "type-material", "citation")).containsExactly("type of Aus bus");
+    assertThat(childValues(pid, xusBus, "type-material", "citation")).containsExactly("type of Xus bus");
+    assertThat(childValues(pid, aus, "distributions", "area")).containsExactly("range of Aus");
+    assertThat(nameRelations.findByUsage(pid, ausBus.getId())).singleElement().satisfies(r -> {
+      assertThat(r.type()).isEqualToIgnoringCase("basionym");
+      assertThat(r.relatedUsageId()).isEqualTo(xusBus.getId());
+    });
+    assertThat(nameRelations.findByUsage(pid, xusCus.getId())).singleElement().satisfies(r -> {
+      assertThat(r.type()).isEqualToIgnoringCase("later homonym");
+      assertThat(r.relatedUsageId()).isEqualTo(ausBus.getId());
+    });
+
+    assertThat(done.get("issues")).extracting(i -> i.get("message").asString())
+        .containsExactly("name 99 not found");
+  }
+
+  private List<String> childValues(int pid, NameUsage u, String path, String field) throws Exception {
+    JsonNode items = json.readTree(mvc.perform(get("/api/projects/" + pid + "/usages/" + u.getId() + "/" + path))
+        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+    List<String> values = new java.util.ArrayList<>();
+    items.forEach(n -> values.add(n.get(field).asString()));
+    return values;
+  }
 }
