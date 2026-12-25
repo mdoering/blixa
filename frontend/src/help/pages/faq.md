@@ -76,7 +76,7 @@ The message in the import modal tells you why. Common causes:
 | A path ending in `metadata.yaml` | The ColDP zip has no `metadata.yaml`. Add one, or enter a **Title**. |
 | *archive has neither a NameUsage file nor Name+Taxon files* | The zip isn't a ColDP archive, or the files are named differently. |
 | *DwC-A core must be a Taxon core* | Blixa only imports checklist (Taxon core) archives. |
-| *file exceeds … bytes* | The file is larger than 100 MB. |
+| *file is larger than …*, *its unpacked contents are larger than …* | See [Size limits](/help/import-formats#size-limits). |
 | *Tree is not indented properly on line …* | Fix the TextTree indentation. See [TextTree syntax](/help/texttree#indentation). |
 | *import service busy* | Several imports are queued. Try again in a few minutes. |
 

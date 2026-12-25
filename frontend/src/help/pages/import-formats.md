@@ -48,8 +48,8 @@ COL download is kept as `col:4CGXP`. This applies to name usages, references and
 
 ### Size limits
 
-- An upload can be up to **100 MB** (104,857,600 bytes). The unzipped contents of a zip have the
-  same limit.
+- An upload can be up to **150 MB**. Zipped, that is enough for checklists of a million names.
+- Unpacked, the contents of a zip can be up to **2 GB**.
 - A zip can contain up to 10,000 files.
 
 For bigger checklists, ask the Blixa administrators.
@@ -98,7 +98,7 @@ Blixa reads these `NameUsage` columns:
 | Group | Columns |
 |---|---|
 | Identity and tree | `ID`, `parentID`, `status`, `ordinal`, `alternativeID` |
-| Name | `scientificName` (required), `authorship`, `rank`, `notho`, `namePhrase`, `code` (first row only, sets the project's nomenclatural code) |
+| Name | `scientificName` (required), `authorship`, `rank`, `notho`, `namePhrase`, `code` (the most frequent one becomes the project's nomenclatural code) |
 | Parsed parts | `uninomial`, `genericName`, `infragenericEpithet`, `specificEpithet`, `infraspecificEpithet`, `cultivarEpithet`, `combinationAuthorship`, `combinationExAuthorship`, `combinationAuthorshipYear`, `basionymAuthorship`, `basionymExAuthorship`, `basionymAuthorshipYear` |
 | Publication | `nameReferenceID`, `namePublishedInYear`, `namePublishedInPage`, `namePublishedInPageLink`, `referenceID` |
 | Nomenclature | `nameStatus`, `basionymID`, `gender`, `genderAgreement`, `etymology` |
@@ -114,6 +114,9 @@ Good to know:
 - For a synonym or misapplied name, `parentID` is its **accepted name**. A synonym that is linked
   to several accepted names (pro parte) comes as extra rows with IDs like `12-34`. Blixa
   recognises this pattern, which is what its own exports use.
+- With separate `Name`, `Taxon` and `Synonym` files, several `Synonym` rows for the same name become
+  one synonym with several accepted names, unless their `status` or `namePhrase` differ. A name that no
+  taxon or synonym uses is imported as Unassessed.
 - `basionymID` becomes a *basionym* relation on the **Relations** tab.
 - `nameStatus` and the other vocabulary columns keep only values from the ColDP vocabularies. Blixa
   drops any other text.
@@ -256,8 +259,8 @@ Blixa ignores all other extensions, such as references, types, multimedia and de
 
 Some archives have no `parentNameUsageID` and give the classification only in columns like
 `family` and `genus`. For an accepted row without a parent, Blixa builds the higher taxa from the
-`kingdom` … `subgenus` columns and places the row under the lowest one. Higher taxa with the same
-path are created only once.
+`kingdom` … `subgenus` columns and places the row under the lowest one. If the archive has a row for
+such a higher taxon itself, that row is used. Otherwise it is added, once for each path.
 
 ## TextTree
 

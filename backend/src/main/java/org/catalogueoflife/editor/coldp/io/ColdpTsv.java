@@ -1,5 +1,6 @@
 package org.catalogueoflife.editor.coldp.io;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
@@ -29,24 +30,41 @@ public final class ColdpTsv {
    *
    * @param dir the folder to write into; must already exist
    * @param fileTerm the ColDP class/file term, e.g. {@link ColdpTerm#NameUsage}
-   * @param rows the rows to write, each a term-keyed map of column values in insertion-order
-   *     iteration of {@code rows}; a row missing a column (or holding an explicit {@code null}
-   *     value for it) writes an empty string for that column
+   * @param rows the rows to write, each a term-keyed map of column values; a row missing a column (or
+   *     holding {@code null} for it) writes an empty string for that column
    */
   public static void writeFile(
       Path dir, ColdpTerm fileTerm, Iterable<Map<ColdpTerm, String>> rows) throws IOException {
-    List<ColdpTerm> cols = ColdpTerm.RESOURCES.get(fileTerm);
-    Path file = dir.resolve(fileTerm.simpleName() + ".tsv");
-    try (TabWriter writer = TabWriter.fromFile(file.toFile())) {
-      writer.write(cols.stream().map(ColdpTerm::simpleName).toArray(String[]::new));
+    try (RowWriter writer = new RowWriter(dir, fileTerm)) {
       for (Map<ColdpTerm, String> row : rows) {
-        writer.write(cols.stream().map(t -> valueOrEmpty(row, t)).toArray(String[]::new));
+        writer.write(row);
       }
     }
   }
 
-  private static String valueOrEmpty(Map<ColdpTerm, String> row, ColdpTerm term) {
-    String value = row.getOrDefault(term, "");
-    return value == null ? "" : value;
+  /** Writes a file row by row, for rows that should not all be held in memory. */
+  public static final class RowWriter implements Closeable {
+    private final List<ColdpTerm> columns;
+    private final TabWriter writer;
+
+    public RowWriter(Path dir, ColdpTerm fileTerm) throws IOException {
+      columns = ColdpTerm.RESOURCES.get(fileTerm);
+      writer = TabWriter.fromFile(dir.resolve(fileTerm.simpleName() + ".tsv").toFile());
+      writer.write(columns.stream().map(ColdpTerm::simpleName).toArray(String[]::new));
+    }
+
+    public void write(Map<ColdpTerm, String> row) throws IOException {
+      String[] values = new String[columns.size()];
+      for (int i = 0; i < values.length; i++) {
+        String value = row.get(columns.get(i));
+        values[i] = value == null ? "" : value;
+      }
+      writer.write(values);
+    }
+
+    @Override
+    public void close() throws IOException {
+      writer.close();
+    }
   }
 }

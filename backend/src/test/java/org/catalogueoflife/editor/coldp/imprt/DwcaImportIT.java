@@ -189,6 +189,58 @@ class DwcaImportIT extends AbstractPostgresIT {
         .contains("\"unaccepted\"").contains("2 names imported as Unassessed");
   }
 
+  // A flat archive that also has rows for its higher taxa: species go below those, wherever they stand in
+  // the file, and only what is missing is added.
+  @Test
+  @WithMockUser(username = "dwcaFlat")
+  void flatClassificationsUseTheArchivesOwnHigherTaxa() throws Exception {
+    ensureUser("dwcaFlat");
+    Map<String, String> files = new LinkedHashMap<>();
+    files.put("meta.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        + "<archive xmlns=\"http://rs.tdwg.org/dwc/text/\">\n" + core() + "</archive>\n");
+    files.put("taxa.txt", "taxonID\tscientificName\ttaxonRank\ttaxonomicStatus\tparentNameUsageID\t"
+        + "acceptedNameUsageID\tkingdom\tphylum\tclass\torder\tfamily\tgenus\tnamePublishedInYear\n"
+        + flat("1", "Panthera leo", "species", "Animalia", "Carnivora", "Felidae", "Panthera")
+        + flat("2", "Panthera Oken, 1816", "genus", "Animalia", "Carnivora", "Felidae", "Panthera")
+        + flat("3", "Felidae Fischer, 1817", "family", "Animalia", "", "Felidae", "")
+        // homonyms in two kingdoms, and a species of each
+        + flat("4", "Oenanthe", "genus", "Animalia", "Passeriformes", "Muscicapidae", "Oenanthe")
+        + flat("5", "Oenanthe", "genus", "Plantae", "Apiales", "Apiaceae", "Oenanthe")
+        + flat("6", "Oenanthe oenanthe", "species", "Animalia", "Passeriformes", "Muscicapidae", "Oenanthe")
+        + flat("7", "Oenanthe crocata", "species", "Plantae", "Apiales", "Apiaceae", "Oenanthe"));
+    String started = mvc.perform(multipart("/api/projects/import")
+            .file(new MockMultipartFile("file", "flat.zip", "application/zip", zip(files)))
+            .param("title", "DwcaFlat").with(csrf()))
+        .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+    JsonNode done = pollUntilTerminal(json.readTree(started).get("id").asLong());
+    assertThat(done.get("status").asString()).as("import result: %s", done).isEqualTo("DONE");
+    int pid = done.get("projectId").asInt();
+
+    JsonNode items = json.readTree(mvc.perform(get("/api/projects/" + pid + "/usages").param("limit", "100"))
+        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("items");
+    Map<Integer, JsonNode> byId = new LinkedHashMap<>();
+    items.forEach(n -> byId.put(n.get("id").asInt(), n));
+    java.util.function.Function<JsonNode, String> path = n -> {
+      StringBuilder names = new StringBuilder(n.get("scientificName").asString());
+      while (!n.get("parentId").isNull()) {
+        n = byId.get(n.get("parentId").asInt());
+        names.append(" < ").append(n.get("scientificName").asString().split(" ")[0]);
+      }
+      return names.toString();
+    };
+    assertThat(items).extracting(path::apply).contains(
+        "Panthera leo < Panthera < Felidae < Animalia",
+        "Oenanthe oenanthe < Oenanthe < Muscicapidae < Passeriformes < Animalia",
+        "Oenanthe crocata < Oenanthe < Apiaceae < Apiales < Plantae");
+    // the 7 of the archive and Animalia, Passeriformes, Muscicapidae, Plantae, Apiales, Apiaceae
+    assertThat(items).extracting(path::apply).hasSize(13).doesNotHaveDuplicates();
+  }
+
+  private static String flat(String id, String name, String rank, String kingdom, String order, String family,
+      String genus) {
+    return String.join("\t", id, name, rank, "accepted", "", "", kingdom, "", "", order, family, genus, "") + "\n";
+  }
+
   private static String taxon(String id, String name, String rank, String status, String parent,
       String accepted) {
     return String.join("\t", id, name, rank, status, parent, accepted) + "\t\t\t\t\t\t\t\n";

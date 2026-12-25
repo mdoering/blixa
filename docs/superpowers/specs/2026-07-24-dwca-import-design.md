@@ -100,8 +100,9 @@ the atomic Linnaean rank columns present, in order: `kingdom, phylum, class, ord
 3. Attach the actual row under the **deepest synthesized ancestor strictly above the row's own rank**.
    If the row's own rank equals a present column and the column value equals the row's own canonical
    name (the row *is* that classification node — e.g. a `family` row with `dwc:family` = its name),
-   don't create a duplicate synthetic node: register the row's own id as the node for that path so its
-   descendants parent onto it.
+   don't create a duplicate synthetic node: its descendants parent onto the row itself. A first reading
+   of the archive collects these rows, so their order doesn't matter. Of several rows with the same rank
+   and name, the one whose own classification agrees best is taken; one that contradicts never is.
 4. Synthetic nodes are emitted as extra `accepted` `NameUsage.tsv` rows (rank + scientificName = the
    column value); the importer allocates real project ids for them like any other row.
 

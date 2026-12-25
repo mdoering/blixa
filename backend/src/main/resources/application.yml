@@ -5,16 +5,20 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/blixa}
     username: ${DB_USER:blixa}
     password: ${DB_PASSWORD:blixa}
+    hikari:
+      data-source-properties:
+        # sends a batch of inserts as one statement with many rows
+        reWriteBatchedInserts: true
   flyway:
     enabled: true
   servlet:
     multipart:
-      # Comfortably above coldp.import.max-bytes' default (100MB, see below) -- ImportRunService.start
+      # Above coldp.import.max-bytes' default (150MB, see below) -- ImportRunService.start
       # does the real, configurable size gating (a clean 413 with a message); these just need to be
       # large enough that a legitimately-sized upload never hits Spring's own (otherwise 1MB/10MB
       # default) multipart resolver limit first.
-      max-file-size: 150MB
-      max-request-size: 150MB
+      max-file-size: 155MB
+      max-request-size: 156MB
   security:
     oauth2:
       client:
@@ -95,7 +99,10 @@ coldp:
     ttl: P7D
   import:
     dir: ${COLDP_IMPORT_DIR:${java.io.tmpdir}/coldp-imports}
-    max-bytes: 104857600
+    # The upload, and everything it unpacks to. Archives of a million names unpack to several hundred
+    # MB. Behind Apache, LimitRequestBody has to allow the upload too (see deploy/apache-blixa.conf).
+    max-bytes: 157286400
+    max-unpacked-bytes: 2147483648
   release:
     dir: ${COLDP_RELEASE_DIR:${java.io.tmpdir}/coldp-releases}
   pdf:

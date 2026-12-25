@@ -239,7 +239,6 @@ class ImportExportRoundTripIT extends AbstractPostgresIT {
     NameUsage plainSynonym =
         createUsage(pid, "Felis domesticus", "species", Status.SYNONYM, null, userId);
     synonymAccepted.link(pid, plainSynonym.getId(), felisCatus.getId(), 0);
-    usages.updateHierarchy(pid, felisCatus.getId(), felidae.getId(), userId);
     nameRelations.insert(pid, idSeq.allocate(pid, NAME_RELATION_ENTITY), felisCatus.getId(),
         new NameRelationRequest(plainSynonym.getId(), "basionym", null, null, null, null), userId);
 

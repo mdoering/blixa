@@ -177,6 +177,12 @@ public final class ColdpZip {
     }
   }
 
+  /** A size for messages, e.g. "150 MB". */
+  public static String size(long bytes) {
+    return bytes >= 1L << 30 ? (bytes >> 30) + " GB"
+        : bytes >= 1L << 20 ? (bytes >> 20) + " MB" : bytes + " bytes";
+  }
+
   // Streams one zip entry to disk in fixed-size chunks, checking the running cross-entry total
   // after every chunk (not just once at the end) -- so a single, individually-huge entry aborts
   // partway through instead of first being fully inflated to disk. Returns the new running total.
@@ -189,7 +195,7 @@ public final class ColdpZip {
       while ((n = in.read(buf)) != -1) {
         total += n;
         if (total > maxTotalBytes) {
-          throw new IOException("archive exceeds " + maxTotalBytes + " bytes (decompressed)");
+          throw new IOException("its unpacked contents are larger than " + size(maxTotalBytes));
         }
         out.write(buf, 0, n);
       }

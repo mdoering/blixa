@@ -4,8 +4,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -14,11 +15,10 @@ import life.catalogue.parser.SafeParser;
 import life.catalogue.parser.TaxonomicStatusParser;
 import org.catalogueoflife.editor.coldp.io.ColdpMetadata;
 import org.catalogueoflife.editor.coldp.io.ColdpMetadata.ColdpMetadataDto;
-import org.catalogueoflife.editor.coldp.io.ColdpTsv;
+import org.catalogueoflife.editor.coldp.io.ColdpTsv.RowWriter;
 import org.gbif.dwc.Archive;
 import org.gbif.dwc.DwcFiles;
 import org.gbif.dwc.record.Record;
-import org.gbif.dwc.record.StarRecord;
 import org.gbif.dwc.terms.DcTerm;
 import org.gbif.dwc.terms.DwcTerm;
 import org.gbif.dwc.terms.GbifTerm;
@@ -36,9 +36,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class DwcaToColdp {
 
-  // The atomic Linnaean rank columns used for the flat-classification fallback, coarsest first. A
-  // row with no parent/accepted link is hung under a chain synthesized from whichever of these it
-  // carries (see Classifier).
+  // The columns of a flat classification, coarsest first. A row without a link to its parent is placed by
+  // them, see HigherTaxa.
   private record RankCol(String rank, Term term) {}
 
   private static final List<RankCol> RANK_COLS = List.of(
@@ -62,67 +61,70 @@ public class DwcaToColdp {
     boolean hasDistribution = archive.getExtension(GbifTerm.Distribution) != null;
     boolean hasProfile = archive.getExtension(GbifTerm.SpeciesProfile) != null;
 
-    List<Map<ColdpTerm, String>> usageRows = new ArrayList<>();
-    List<Map<ColdpTerm, String>> vernacularRows = new ArrayList<>();
-    List<Map<ColdpTerm, String>> distributionRows = new ArrayList<>();
-    Classifier classifier = new Classifier();
+    HigherTaxa higherTaxa = new HigherTaxa();
+    each(archive.getCore().iterator(), core -> higherTaxa.register(core, id(core)));
 
-    // ClosableIterator.close() throws a checked Exception, so it can't ride a try-with-resources on a
-    // method that only throws IOException -- close explicitly in a finally, swallowing a close error
-    // (the useful data is already read by then).
-    ClosableIterator<StarRecord> it = archive.iterator();
-    try {
-      while (it.hasNext()) {
-        StarRecord star = it.next();
-        Record core = star.core();
-        Map<ColdpTerm, String> row = coreRow(core, classifier);
+    Files.createDirectories(outDir);
+    int[] count = {0};
+    try (RowWriter usages = new RowWriter(outDir, ColdpTerm.NameUsage);
+        RowWriter vernaculars = hasVernacular ? new RowWriter(outDir, ColdpTerm.VernacularName) : null;
+        RowWriter distributions = hasDistribution ? new RowWriter(outDir, ColdpTerm.Distribution) : null) {
+      higherTaxa.writer = row -> {
+        usages.write(row);
+        count[0]++;
+      };
+      each(archive.iterator(), star -> {
+        Map<ColdpTerm, String> row = coreRow(star.core(), higherTaxa);
         String taxonId = row.get(ColdpTerm.ID);
-        if (taxonId == null || taxonId.isBlank()) {
-          continue; // a Taxon row with no id can't be referenced or linked -- skip it
+        if (taxonId == null) {
+          return; // can't be referenced or linked
         }
-        usageRows.add(row);
-
         if (hasProfile) {
           applySpeciesProfile(row, star.extension(GbifTerm.SpeciesProfile));
         }
+        higherTaxa.writer.write(row);
         if (hasVernacular) {
           for (Record r : star.extension(GbifTerm.VernacularName)) {
-            vernacularRows.add(vernacularRow(taxonId, r));
+            vernaculars.write(vernacularRow(taxonId, r));
           }
         }
         if (hasDistribution) {
           for (Record r : star.extension(GbifTerm.Distribution)) {
-            distributionRows.add(distributionRow(taxonId, r));
+            distributions.write(distributionRow(taxonId, r));
           }
         }
-      }
-    } finally {
-      try {
-        it.close();
-      } catch (Exception ignore) {
-        // best-effort close of the archive iterator
-      }
-    }
-    // Synthesized higher taxa (flat fallback) are appended as ordinary accepted rows; the importer
-    // allocates fresh project ids for them like any other row.
-    usageRows.addAll(classifier.syntheticRows());
-
-    Files.createDirectories(outDir);
-    ColdpTsv.writeFile(outDir, ColdpTerm.NameUsage, usageRows);
-    if (!vernacularRows.isEmpty()) {
-      ColdpTsv.writeFile(outDir, ColdpTerm.VernacularName, vernacularRows);
-    }
-    if (!distributionRows.isEmpty()) {
-      ColdpTsv.writeFile(outDir, ColdpTerm.Distribution, distributionRows);
+      });
     }
     String metaTitle = title == null || title.isBlank() ? null : title;
     ColdpMetadata.write(outDir, new ColdpMetadataDto(metaTitle, null, null, null, null, null));
-    return usageRows.size();
+    return count[0];
   }
 
-  private Map<ColdpTerm, String> coreRow(Record core, Classifier classifier) {
-    Map<ColdpTerm, String> row = new EnumMap<>(ColdpTerm.class);
+  @FunctionalInterface
+  private interface IOConsumer<T> {
+    void write(T value) throws IOException;
+  }
+
+  private static <T> void each(ClosableIterator<T> records, IOConsumer<T> consumer) throws IOException {
+    try (records) {
+      while (records.hasNext()) {
+        consumer.write(records.next());
+      }
+    } catch (IOException | RuntimeException e) {
+      throw e;
+    } catch (Exception e) { // which only close() can throw
+      throw new IOException(e);
+    }
+  }
+
+  private static String id(Record core) {
     String id = core.id() != null ? core.id() : core.value(DwcTerm.taxonID);
+    return isBlank(id) ? null : id.trim();
+  }
+
+  private static Map<ColdpTerm, String> coreRow(Record core, HigherTaxa higherTaxa) throws IOException {
+    Map<ColdpTerm, String> row = new EnumMap<>(ColdpTerm.class);
+    String id = id(core);
     put(row, ColdpTerm.ID, id);
     put(row, ColdpTerm.scientificName, core.value(DwcTerm.scientificName));
     put(row, ColdpTerm.authorship, core.value(DwcTerm.scientificNameAuthorship));
@@ -131,37 +133,47 @@ public class DwcaToColdp {
     put(row, ColdpTerm.namePublishedInYear, core.value(DwcTerm.namePublishedInYear));
     put(row, ColdpTerm.remarks, core.value(DwcTerm.taxonRemarks));
 
-    String sourceStatus = core.value(DwcTerm.taxonomicStatus);
-    String coldpStatus = normalizeStatus(sourceStatus);
-    // A name that is accepted itself often points at its own id here; only another one means anything.
-    String acceptedId = core.value(DwcTerm.acceptedNameUsageID);
-    if (isBlank(acceptedId) || acceptedId.trim().equals(row.get(ColdpTerm.ID))) {
-      acceptedId = null;
-    }
-    if (coldpStatus == null && acceptedId != null) {
-      // The source has a different accepted name for this one, whatever it calls the status.
-      coldpStatus = "synonym";
-    } else if ("synonym".equals(coldpStatus) && acceptedId == null && !saysSynonym(sourceStatus)) {
-      // Merely "unaccepted", "invalid" etc. (WoRMS, ITIS) without saying in favour of what: not a
-      // synonym of anything, least of all of its parent. Stays in the tree as an unmapped status.
-      coldpStatus = null;
-    }
     // An unmapped status goes through as it is: the importer makes it UNASSESSED and reports it.
-    put(row, ColdpTerm.status, coldpStatus == null ? sourceStatus : coldpStatus);
-    boolean accepted = coldpStatus == null || coldpStatus.equals("accepted")
-        || coldpStatus.equals("provisionally accepted");
+    String status = status(core);
+    put(row, ColdpTerm.status, status == null ? core.value(DwcTerm.taxonomicStatus) : status);
+    boolean accepted = isTaxon(status);
 
     // parentID: an accepted row hangs off parentNameUsageID; a synonym/misapplied off its
     // acceptedNameUsageID (the importer turns a non-accepted row's parentID into a synonym link).
     String parentLink = accepted
         ? core.value(DwcTerm.parentNameUsageID)
-        : firstNonBlank(acceptedId, core.value(DwcTerm.parentNameUsageID));
-    if (isBlank(parentLink) && accepted) {
-      // Flat fallback: no explicit parent -> synthesize a classification chain from the rank columns.
-      parentLink = classifier.flatParent(core, core.value(DwcTerm.taxonRank));
+        : firstNonBlank(acceptedId(core), core.value(DwcTerm.parentNameUsageID));
+    if (isBlank(parentLink) && accepted && id != null) {
+      parentLink = higherTaxa.parentOf(core, id);
     }
     put(row, ColdpTerm.parentID, parentLink);
     return row;
+  }
+
+  // A name that is accepted itself often points at its own id here; only another one means anything.
+  private static String acceptedId(Record core) {
+    String acceptedId = core.value(DwcTerm.acceptedNameUsageID);
+    return isBlank(acceptedId) || acceptedId.trim().equals(id(core)) ? null : acceptedId;
+  }
+
+  // The ColDP status, or null if what the source says can't be mapped.
+  private static String status(Record core) {
+    String sourceStatus = core.value(DwcTerm.taxonomicStatus);
+    String status = normalizeStatus(sourceStatus);
+    if (status == null && acceptedId(core) != null) {
+      // The source has a different accepted name for this one, whatever it calls the status.
+      return "synonym";
+    }
+    if ("synonym".equals(status) && acceptedId(core) == null && !saysSynonym(sourceStatus)) {
+      // Merely "unaccepted", "invalid" etc. (WoRMS, ITIS) without saying in favour of what: not a
+      // synonym of anything, least of all of its parent. Stays in the tree as an unmapped status.
+      return null;
+    }
+    return status;
+  }
+
+  private static boolean isTaxon(String status) {
+    return status == null || status.equals("accepted") || status.equals("provisionally accepted");
   }
 
   // DwC taxonomicStatus is free-ish; fold it into the ColDP vocab ColdpParse.parseStatus accepts.
@@ -244,50 +256,93 @@ public class DwcaToColdp {
     }
   }
 
-  // Builds and dedupes the synthesized higher-taxon rows for flat archives.
-  private static final class Classifier {
-    private final Map<String, String> pathToId = new LinkedHashMap<>();
-    private final List<Map<ColdpTerm, String>> synthetic = new ArrayList<>();
-    private int seq = 0;
+  // Places rows of a flat classification, which say "family: Felidae" instead of linking to their parent.
+  // That is the archive's own Felidae if it has one, else one that is added.
+  private static final class HigherTaxa {
 
-    // The parentID for a row with no explicit link: chain the rank columns STRICTLY above the row's
-    // own rank into deduped synthetic nodes and return the deepest. Dedup is by the full ancestral
-    // path, so all rows under "Animalia|...|Felidae" share one Felidae node while a homonymous genus
-    // in another family stays distinct. Returns null when the row carries no usable higher columns.
-    String flatParent(Record core, String ownRank) {
-      int ownIdx = rankColIndex(ownRank); // -1 when the row's rank is species/below or unknown
-      String parentId = null;
-      StringBuilder path = new StringBuilder();
-      for (int i = 0; i < RANK_COLS.size(); i++) {
-        if (ownIdx >= 0 && i >= ownIdx) {
-          break; // don't synthesize the row's own rank or anything below it -- the row IS that node
-        }
-        RankCol rc = RANK_COLS.get(i);
-        String name = core.value(rc.term());
-        if (isBlank(name)) {
-          continue;
-        }
-        path.append('|').append(rc.rank()).append('=').append(name.trim());
-        String key = path.toString();
-        String id = pathToId.get(key);
-        if (id == null) {
-          id = "__dwca_synth_" + (++seq);
-          pathToId.put(key, id);
-          Map<ColdpTerm, String> row = new EnumMap<>(ColdpTerm.class);
-          row.put(ColdpTerm.ID, id);
-          row.put(ColdpTerm.parentID, parentId);
-          row.put(ColdpTerm.status, "accepted");
-          row.put(ColdpTerm.rank, rc.rank());
-          row.put(ColdpTerm.scientificName, name.trim());
-          synthetic.add(row);
-        }
-        parentId = id;
+    private record Taxon(String id, String[] columns) {}
+
+    private final Map<String, List<Taxon>> own = new HashMap<>(); // by rank and name
+    private final Map<String, String> added = new HashMap<>(); // whole path -> id
+    private IOConsumer<Map<ColdpTerm, String>> writer;
+
+    void register(Record core, String id) {
+      int rank = rankColIndex(core.value(DwcTerm.taxonRank));
+      String name = core.value(DwcTerm.scientificName);
+      if (rank < 0 || id == null || isBlank(name) || !isTaxon(status(core))) {
+        return;
       }
-      return parentId;
+      String[] columns = columns(core);
+      if (rank == RANK_COLS.size() - 1) { // subgenus, which can be written in many ways
+        name = firstNonBlank(columns[rank], name);
+      } else {
+        name = name.trim().replaceFirst("^[×x] ?(?=\\p{Lu})", "").split("\\s", 2)[0]; // may have an author
+      }
+      own.computeIfAbsent(key(rank, name), k -> new ArrayList<>(1)).add(new Taxon(id, columns));
     }
 
-    List<Map<ColdpTerm, String>> syntheticRows() {
-      return synthetic;
+    // Null if the row has nothing in the columns above its own rank.
+    String parentOf(Record core, String id) throws IOException {
+      int rank = rankColIndex(core.value(DwcTerm.taxonRank));
+      return parentOf(columns(core), rank < 0 ? RANK_COLS.size() : rank, id);
+    }
+
+    private String parentOf(String[] columns, int below, String childId) throws IOException {
+      int rank = below - 1;
+      while (rank >= 0 && columns[rank] == null) {
+        rank--;
+      }
+      if (rank < 0) {
+        return null;
+      }
+      Taxon known = find(columns, rank, childId);
+      if (known != null) {
+        return known.id();
+      }
+      // By the whole path, so that homonymous genera of different families stay apart.
+      String path = String.join("|", Arrays.stream(columns, 0, rank + 1).map(c -> c == null ? "" : c).toList());
+      String id = added.get(path);
+      if (id == null) {
+        id = "__dwca_synth_" + (added.size() + 1);
+        added.put(path, id);
+        Map<ColdpTerm, String> row = new EnumMap<>(ColdpTerm.class);
+        row.put(ColdpTerm.ID, id);
+        row.put(ColdpTerm.status, "accepted");
+        row.put(ColdpTerm.rank, RANK_COLS.get(rank).rank());
+        row.put(ColdpTerm.scientificName, columns[rank]);
+        put(row, ColdpTerm.parentID, parentOf(columns, rank, id));
+        writer.write(row);
+      }
+      return id;
+    }
+
+    // The archive's own taxon with that rank and name whose classification fits best, if any fits: where
+    // both have a column, it must say the same.
+    private Taxon find(String[] columns, int rank, String childId) {
+      Taxon best = null;
+      int bestScore = -1;
+      for (Taxon t : own.getOrDefault(key(rank, columns[rank]), List.of())) {
+        int score = t.id().equals(childId) ? -1 : 0;
+        for (int i = 0; i < rank && score >= 0; i++) {
+          if (columns[i] != null && t.columns()[i] != null) {
+            score = columns[i].equalsIgnoreCase(t.columns()[i]) ? score + 1 : -1;
+          }
+        }
+        if (score > bestScore) {
+          best = t;
+          bestScore = score;
+        }
+      }
+      return best;
+    }
+
+    private static String key(int rank, String name) {
+      return rank + name.toLowerCase(Locale.ROOT);
+    }
+
+    private static String[] columns(Record core) {
+      return RANK_COLS.stream().map(c -> core.value(c.term()))
+          .map(v -> isBlank(v) ? null : v.trim()).toArray(String[]::new);
     }
   }
 

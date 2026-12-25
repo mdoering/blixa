@@ -38,14 +38,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-// Task 4 Step 7's proof: when the archive has separate Name.tsv + Taxon.tsv + Synonym.tsv files
-// instead of a combined NameUsage.tsv, ImportRunService.readSplitFormRows joins each Taxon/Synonym
-// row to its Name (via nameID) into the SAME synthetic combined-row shape readCombinedRows
-// produces from a real NameUsage.tsv, so the rest of loadNameUsages (Pass 1/2, status inverse,
-// pro-parte re-merge) runs unmodified either way. Fixture: 3 Name rows, 2 Taxon rows (an accepted
-// parent/child pair) and 2 Synonym rows that BOTH reuse the SAME Name (n3, "Felis leo") --
-// proving a Name shared by N usages correctly yields N separate name_usage rows, one per
-// Taxon/Synonym row referencing it (not one, deduplicated).
+// Archives with separate Name, Taxon and Synonym files instead of one NameUsage file, see UsageRows.
 @AutoConfigureMockMvc
 class ImportSplitFormIT extends AbstractPostgresIT {
 
@@ -93,12 +86,7 @@ class ImportSplitFormIT extends AbstractPostgresIT {
     return row;
   }
 
-  // Name.tsv: n1 (Animalia), n2 (Panthera leo, carrying its own publishedIn reference/year),
-  // n3 (Felis leo -- reused by BOTH synonym rows below). Taxon.tsv: t1 (root) / t2 (child of t1,
-  // nameID=n2). Synonym.tsv: s1 (nameID=n3, taxonID=t2) and s2 (nameID=n3, taxonID=t1) -- same
-  // Name, two different accepted targets, so this must NOT collapse into one usage (that pro-parte
-  // shape only applies to the "<n>-<m>" derived-id convention, which split-form archives don't use
-  // at all).
+  // Two accepted taxa, and Felis leo as a synonym of both: one Name with two Synonym rows.
   private byte[] buildArchive(Path dir) throws IOException {
     ColdpMetadata.write(dir, new ColdpMetadataDto("Split Form Checklist", null, null, null, null, null));
 
@@ -147,15 +135,9 @@ class ImportSplitFormIT extends AbstractPostgresIT {
     assertThat(done.get("error").isNull()).isTrue();
     int projectId = done.get("projectId").asInt();
 
-    // t1, t2, s1, s2 -- 4 Taxon/Synonym rows, 4 name_usage rows (Felis leo is NOT deduplicated
-    // even though both s1 and s2 share the same Name row n3).
-    assertThat(done.get("nameUsageCount").asInt()).isEqualTo(4);
+    assertThat(done.get("nameUsageCount").asInt()).isEqualTo(3);
     List<NameUsage> all = usages.findAllByProject(projectId);
-    assertThat(all).hasSize(4);
-
-    List<NameUsage> felisLeoUsages = all.stream()
-        .filter(u -> "Felis leo".equals(u.getScientificName())).toList();
-    assertThat(felisLeoUsages).hasSize(2);
+    assertThat(all).hasSize(3);
 
     NameUsage animalia = byName(all, "Animalia");
     NameUsage pantheraLeo = byName(all, "Panthera leo");
@@ -173,20 +155,82 @@ class ImportSplitFormIT extends AbstractPostgresIT {
     assertThat(pantheraLeo.getPublishedInReferenceId()).isEqualTo(ref1.getId());
     assertThat(pantheraLeo.getPublishedInYear()).isEqualTo(1758);
 
-    // Synonym.taxonID -> the combined row's parentID -> a synonym_accepted link (status defaults
-    // to "synonym" since neither Synonym row sets its own status column), one per Felis leo usage,
-    // each pointing at ITS OWN taxonID target.
-    for (NameUsage felisLeo : felisLeoUsages) {
-      assertThat(felisLeo.getStatus()).isEqualTo(Status.SYNONYM);
-      assertThat(felisLeo.getParentId()).isNull();
-    }
-    NameUsage synOfPantheraLeo = felisLeoUsages.stream()
-        .filter(u -> synonymAccepted.findAcceptedFor(projectId, u.getId()).contains(pantheraLeo.getId()))
-        .findFirst().orElseThrow(() -> new AssertionError("no Felis leo usage linked to Panthera leo"));
-    NameUsage synOfAnimalia = felisLeoUsages.stream()
-        .filter(u -> synonymAccepted.findAcceptedFor(projectId, u.getId()).contains(animalia.getId()))
-        .findFirst().orElseThrow(() -> new AssertionError("no Felis leo usage linked to Animalia"));
-    assertThat(synOfPantheraLeo.getId()).isNotEqualTo(synOfAnimalia.getId());
+    // one synonym with two accepted names
+    NameUsage felisLeo = byName(all, "Felis leo");
+    assertThat(felisLeo.getStatus()).isEqualTo(Status.SYNONYM);
+    assertThat(felisLeo.getParentId()).isNull();
+    assertThat(synonymAccepted.findAcceptedFor(projectId, felisLeo.getId()))
+        .containsExactly(pantheraLeo.getId(), animalia.getId());
+  }
+
+  // Synonym rows of one name are one synonym only if they say the same of it. A name nothing uses is
+  // imported all the same, so that it isn't lost and what refers to it still does.
+  @Test
+  @WithMockUser(username = "importSplitFormUsesOwner")
+  void usesOfANameAreKeptApartOrTogetherByWhatTheySay(@TempDir Path tmp) throws Exception {
+    ensureUser("importSplitFormUsesOwner");
+    Path dir = Files.createDirectories(tmp.resolve("archive"));
+    ColdpMetadata.write(dir, new ColdpMetadataDto("Split Form Uses", null, null, null, null, null));
+    ColdpTsv.writeFile(dir, ColdpTerm.Reference, List.of(
+        row(ColdpTerm.ID, "r1", ColdpTerm.citation, "First"), row(ColdpTerm.ID, "r2", ColdpTerm.citation, "Second")));
+    ColdpTsv.writeFile(dir, ColdpTerm.Name, List.of(
+        row(ColdpTerm.ID, "1", ColdpTerm.scientificName, "Aus", ColdpTerm.rank, "genus", ColdpTerm.code, "botanical"),
+        row(ColdpTerm.ID, "2", ColdpTerm.scientificName, "Aus bus", ColdpTerm.rank, "species",
+            ColdpTerm.code, "zoological", ColdpTerm.basionymID, "5"),
+        row(ColdpTerm.ID, "3", ColdpTerm.scientificName, "Aus cus", ColdpTerm.rank, "species",
+            ColdpTerm.code, "zoological"),
+        row(ColdpTerm.ID, "4", ColdpTerm.scientificName, "Xus bus", ColdpTerm.rank, "species",
+            ColdpTerm.remarks, "of the name"),
+        row(ColdpTerm.ID, "5", ColdpTerm.scientificName, "Yus bus", ColdpTerm.rank, "species"),
+        row(ColdpTerm.ID, "3", ColdpTerm.scientificName, "Aus again", ColdpTerm.rank, "species")));
+    ColdpTsv.writeFile(dir, ColdpTerm.Taxon, List.of(
+        row(ColdpTerm.ID, "g", ColdpTerm.nameID, "1"),
+        row(ColdpTerm.ID, "b", ColdpTerm.nameID, "2", ColdpTerm.parentID, "g"),
+        row(ColdpTerm.ID, "c", ColdpTerm.nameID, "3", ColdpTerm.parentID, "g"),
+        row(ColdpTerm.ID, "x", ColdpTerm.nameID, "77", ColdpTerm.parentID, "g")));
+    ColdpTsv.writeFile(dir, ColdpTerm.Synonym, List.of(
+        row(ColdpTerm.nameID, "4", ColdpTerm.taxonID, "b", ColdpTerm.referenceID, "r1"),
+        row(ColdpTerm.nameID, "4", ColdpTerm.taxonID, "c", ColdpTerm.referenceID, "r2",
+            ColdpTerm.remarks, "in part"),
+        row(ColdpTerm.nameID, "4", ColdpTerm.taxonID, "c", ColdpTerm.status, "misapplied",
+            ColdpTerm.namePhrase, "auct. non L.")));
+    Path zip = tmp.resolve("archive.zip");
+    ColdpZip.zipFolder(dir, zip);
+
+    String started = mvc.perform(multipart("/api/projects/import").with(csrf())
+            .file(new MockMultipartFile("file", "uses.zip", "application/zip", Files.readAllBytes(zip))))
+        .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+    JsonNode done = pollUntilTerminal(json.readTree(started).get("id").asLong());
+    assertThat(done.get("status").asString()).as("import result: %s", done).isEqualTo("DONE");
+    int pid = done.get("projectId").asInt();
+    List<NameUsage> all = usages.findAllByProject(pid);
+    assertThat(all).extracting(NameUsage::getScientificName)
+        .containsExactlyInAnyOrder("Aus", "Aus bus", "Aus cus", "Xus bus", "Xus bus", "Yus bus");
+
+    int bus = byName(all, "Aus bus").getId();
+    int cus = byName(all, "Aus cus").getId();
+    NameUsage synonym = all.stream().filter(u -> u.getStatus() == Status.SYNONYM).findFirst().orElseThrow();
+    assertThat(synonymAccepted.findAcceptedFor(pid, synonym.getId())).containsExactly(bus, cus);
+    assertThat(synonym.getReferenceId()).hasSize(2);
+    assertThat(synonym.getRemarks()).isEqualTo("of the name; in part");
+    NameUsage misapplied = all.stream().filter(u -> u.getStatus() == Status.MISAPPLIED).findFirst().orElseThrow();
+    assertThat(misapplied.getNamePhrase()).isEqualTo("auct. non L.");
+    assertThat(synonymAccepted.findAcceptedFor(pid, misapplied.getId())).containsExactly(cus);
+
+    NameUsage unused = byName(all, "Yus bus");
+    assertThat(unused.getStatus()).isEqualTo(Status.UNASSESSED);
+    assertThat(nameRelations.findByUsage(pid, bus)).singleElement()
+        .satisfies(rel -> assertThat(rel.relatedUsageId()).isEqualTo(unused.getId()));
+
+    assertThat(done.get("issues")).extracting(i -> i.get("message").asString()).containsExactlyInAnyOrder(
+        "nameID 77 not found in Name.tsv",
+        "duplicate ID in Name.tsv — only the first row was imported",
+        "1 name is used by no taxon or synonym — imported as Unassessed",
+        "the names follow several nomenclatural codes (botanical: 1, zoological: 2)"
+            + " — the project was set to zoological");
+    mvc.perform(get("/api/projects/" + pid)).andExpect(status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.nomCode")
+            .value("zoological"));
   }
 
   private static NameUsage byName(List<NameUsage> all, String scientificName) {

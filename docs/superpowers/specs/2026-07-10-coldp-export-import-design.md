@@ -118,8 +118,8 @@ refs), `link→link`, `remarks→remarks`, `ordinal→ordinal`, `alternative_id[
 link (first by accepted id) uses the synonym's own `id` as `ID` with `parentID` = that accepted; each
 **additional (pro parte)** link emits a row with a deterministic derived `ID = "<synonymId>-<acceptedTaxonId>"`
 and `parentID` = that accepted, repeating the name fields. (Combined NameUsage has one `parentID`/row;
-this keeps the primary id stable and pro-parte ids reproducible. Consequence: re-importing such an
-archive expands a pro-parte synonym into N synonym usages — provenance kept via `alternativeID`.) A
+this keeps the primary id stable and pro-parte ids reproducible. Our own import puts them together
+again; other tools see N synonym usages.) A
 synonym with no accepted link emits a single row with empty `parentID`.
 
 ### `Reference.tsv` ← `reference`
@@ -195,6 +195,12 @@ row's ColDP `referenceID`/`taxonID`/`nameID` = the target record's `id`.
      (→ `<acceptedId>`) onto the primary synonym usage, so re-importing our own export reconstructs the
      pro-parte synonym (one usage, N accepted) rather than N separate synonyms. Best-effort: if the
      primary is missing or names differ, fall back to treating it as an ordinary row.
+     **Archives with separate files:** several Synonym rows with the same `nameID`, status and name
+     phrase are likewise one synonym with N accepted names. A Name no Taxon or Synonym uses is imported
+     as UNASSESSED, with one issue for all of them. (The project's code is the one most names have.)
+     **Large archives (`ArchiveLoader`):** the files are streamed. A first reading keeps only ids,
+     statuses and links, and settles all links; the second inserts each name once, with its parent, in
+     batches. The foreign key on `parent_id` is deferred for that transaction (V16).
   5. **Child entities**: insert each, resolving `taxonID`/`nameID`→usage id and `referenceID`→ref id
      via the maps (dangling → skipped + issue).
   - **Status/vocab inverse (round-trip):** parse the ColDP status back to our `Status`

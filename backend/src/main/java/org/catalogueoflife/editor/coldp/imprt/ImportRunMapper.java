@@ -24,6 +24,16 @@ public interface ImportRunMapper {
   @Update("UPDATE import_run SET project_id = #{projectId} WHERE id = #{runId}")
   int setProject(@Param("runId") long runId, @Param("projectId") long projectId);
 
+  // Lets the database plan with the names just added. In a small database it otherwise still takes the
+  // table for a tiny one, and reads all of it to check each of the records that follow.
+  @Update("ANALYZE name_usage")
+  void analyzeNames();
+
+  // For the rest of the transaction a name's parent is only checked at its end, so that names can be
+  // written in any order.
+  @Update("SET CONSTRAINTS name_usage_project_id_parent_id_fkey DEFERRED")
+  void deferParentChecks();
+
   @Update("""
       UPDATE import_run
       SET status = 'DONE', name_usage_count = #{nameUsageCount}, reference_count = #{referenceCount},
