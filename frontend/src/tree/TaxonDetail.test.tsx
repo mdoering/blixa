@@ -233,15 +233,20 @@ test('editing remarks and saving PUTs the update with the new remarks', async ()
   expect(putBody?.scientificName).toBe('Panthera leo');
 });
 
-test('a 409 conflict shows a notice and refetches the usage', async () => {
+test('a 409 conflict reloads the usage, keeps the edits and names the fields both changed', async () => {
   mockCommon();
-  let putCalls = 0;
+  let server10 = baseUsage();
+  const puts: Record<string, unknown>[] = [];
   server.use(
-    http.put('/api/projects/4/usages/10', () => {
-      putCalls += 1;
-      return new HttpResponse(JSON.stringify({ error: 'conflict: stale version' }), {
-        status: 409,
-      });
+    http.get('/api/projects/4/usages/10', () => HttpResponse.json(server10)),
+    http.put('/api/projects/4/usages/10', async ({ request }) => {
+      const body = (await request.json()) as Record<string, unknown>;
+      puts.push(body);
+      if (body.version !== server10.version) {
+        return HttpResponse.json({ error: 'conflict: stale version' }, { status: 409 });
+      }
+      server10 = baseUsage({ authorship: body.authorship, remarks: body.remarks, etymology: body.etymology, version: 3 });
+      return HttpResponse.json(server10);
     }),
   );
   renderWithProviders(<TaxonDetail pid={4} usageId={10} />);
@@ -249,13 +254,99 @@ test('a 409 conflict shows a notice and refetches the usage', async () => {
   const authorship = await screen.findByLabelText('Authorship');
   await waitFor(() => expect(authorship).toHaveValue('Linnaeus, 1758'));
   await userEvent.clear(authorship);
-  await userEvent.type(authorship, 'someone else edited this');
-  await userEvent.click(screen.getByRole('button', { name: /save/i }));
+  await userEvent.type(authorship, 'L., 1758');
+  await userEvent.type(screen.getByLabelText('Remarks'), 'my remark');
 
-  await screen.findByText('Changed by someone else — reloading');
-  await waitFor(() => expect(putCalls).toBe(1));
-  // The usage GET is refetched after the conflict, reseeding the form back to server state.
-  await waitFor(() => expect(authorship).toHaveValue('Linnaeus, 1758'));
+  // Someone else saves another authorship and an etymology in the meantime.
+  server10 = baseUsage({ authorship: '(Linnaeus, 1758)', etymology: 'leo = lion', version: 2 });
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+  await screen.findByText(/^Changed by someone else/);
+  expect(authorship).toHaveValue('L., 1758');
+  expect(screen.getByLabelText('Remarks')).toHaveValue('my remark');
+  expect(screen.getByLabelText('Etymology')).toHaveValue('leo = lion');
+  expect(screen.getByText('Authorship: (Linnaeus, 1758)')).toBeInTheDocument();
+  expect(screen.queryByText(/^Remarks: /)).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(puts).toHaveLength(2));
+  expect(puts[1]).toMatchObject({
+    authorship: 'L., 1758',
+    remarks: 'my remark',
+    etymology: 'leo = lion',
+    version: 2,
+  });
+  await waitFor(() => expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument());
+  expect(screen.queryByText('Authorship: (Linnaeus, 1758)')).not.toBeInTheDocument();
+});
+
+test('picking a genus keeps the unsaved edits of the form and saves on the new version', async () => {
+  mockCommon();
+  let current = baseUsage();
+  let putBody: Record<string, unknown> | undefined;
+  server.use(
+    http.get('/api/projects/4/usages/10', () => HttpResponse.json(current)),
+    http.get('/api/projects/4/usages', () =>
+      HttpResponse.json({ items: [{ id: 1, scientificName: 'Panthera', rank: 'genus' }], total: 1 }),
+    ),
+    http.put('/api/projects/4/usages/10/genus', () => {
+      current = baseUsage({ genusId: 1, genusName: 'Panthera', genusGender: 'feminine', version: 2 });
+      return HttpResponse.json(current);
+    }),
+    http.put('/api/projects/4/usages/10', async ({ request }) => {
+      putBody = (await request.json()) as Record<string, unknown>;
+      return HttpResponse.json(current);
+    }),
+  );
+  renderWithProviders(<TaxonDetail pid={4} usageId={10} />);
+
+  const remarks = await screen.findByLabelText('Remarks');
+  await userEvent.type(remarks, 'not saved yet');
+  expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('textbox', { name: 'Nomenclatural genus' }));
+  await userEvent.click(await screen.findByRole('option', { name: 'Panthera' }));
+
+  await waitFor(() => expect(screen.getByLabelText('Gender')).toHaveValue('feminine'));
+  expect(remarks).toHaveValue('not saved yet');
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(putBody).toMatchObject({ remarks: 'not saved yet', version: 2 }));
+});
+
+test('Discard changes puts the loaded values back', async () => {
+  mockCommon(baseUsage({ remarks: 'as loaded' }));
+  renderWithProviders(<TaxonDetail pid={4} usageId={10} />);
+
+  const remarks = await screen.findByLabelText('Remarks');
+  await waitFor(() => expect(remarks).toHaveValue('as loaded'));
+  expect(screen.queryByRole('button', { name: 'Discard changes' })).not.toBeInTheDocument();
+  await userEvent.type(remarks, ' and edited');
+  await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+
+  expect(remarks).toHaveValue('as loaded');
+  expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+});
+
+test('saving one field leaves unknown gender agreement, gender and second identifiers alone', async () => {
+  const alternativeId = ['ipni:1', 'col:XYZ', 'IPNI:2'];
+  mockCommon(baseUsage({ alternativeId, gender: 'feminine', genderAgreement: null }));
+  let putBody: Record<string, unknown> | undefined;
+  server.use(
+    http.get('/api/projects/4', () => HttpResponse.json({ ...project, identifierScopes: [{ scope: 'ipni' }] })),
+    http.put('/api/projects/4/usages/10', async ({ request }) => {
+      putBody = (await request.json()) as Record<string, unknown>;
+      return HttpResponse.json(baseUsage({ version: 2 }));
+    }),
+  );
+  renderWithProviders(<TaxonDetail pid={4} usageId={10} />);
+
+  await userEvent.type(await screen.findByLabelText('Remarks'), 'x');
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit identifiers' }));
+  expect(await screen.findByLabelText('IPNI')).toHaveValue('1, 2');
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+  await waitFor(() => expect(putBody).toBeDefined());
+  expect(putBody).toMatchObject({ remarks: 'x', alternativeId, gender: 'feminine' });
+  expect(putBody).not.toHaveProperty('genderAgreement');
 });
 
 test('view mode renders the alternativeId entries as linked CurieId chips, with an edit pencil for an editor', async () => {

@@ -23,35 +23,32 @@ export function withColId(alternativeId: string[], colId: string): string[] {
   return [...alternativeId.filter((id) => !/^col:/i.test(id)), `col:${colId}`];
 }
 
-// Extract the bare id for `scope` from a usage's alternativeId list by stripping a
-// case-insensitive `<scope>:` prefix. Generalizes colIdFrom above for the per-scope identifier
-// fields (Project.identifierScopes -> TaxonDetail Details form). Returns the first match, or null
-// when none is present.
 // Escape a CURIE scope (project-admin free-typed, may contain regex metachars) for safe RegExp use.
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function scopedId(alternativeId: string[] | null | undefined, scope: string): string | null {
-  if (!alternativeId) return null;
+// The bare ids of every `<scope>:<id>` entry (case-insensitive scope) in a usage's alternativeId
+// list, in order. A name can have several ids of the same scope. Generalizes colIdFrom above for the
+// per-scope identifier fields (Project.identifierScopes -> TaxonDetail Details form).
+export function scopedIds(alternativeId: string[] | null | undefined, scope: string): string[] {
   const prefix = new RegExp(`^${escapeRe(scope)}:(.+)$`, 'i');
-  for (const id of alternativeId) {
-    const m = prefix.exec(id);
-    if (m) return m[1];
-  }
-  return null;
+  return (alternativeId ?? []).flatMap((id) => prefix.exec(id)?.[1] ?? []);
 }
 
-// Merges a per-scope identifier value into a usage's alternativeId list: drops any existing
-// (case-insensitive) `<scope>:` entry, then appends `<scope>:<value>` when value is non-empty --
-// an empty value just drops the entry rather than appending an empty one. Generalizes withColId
-// above so the Details form's per-scope identifier fields (Project.identifierScopes) can fold
-// their edits into alternativeId one scope at a time while preserving every other entry
-// (including `col:`, and scopes the project hasn't configured a field for).
-export function withScopedId(alternativeId: string[], scope: string, value: string): string[] {
+// Replaces a usage's ids of one scope with those in `value`, a comma-separated list as typed into the
+// Details form (an empty value removes them all). They take the place of the old ones; every other
+// entry stays as it is, including `col:` and scopes the project hasn't configured a field for.
+export function withScopedIds(alternativeId: string[], scope: string, value: string): string[] {
   const prefix = new RegExp(`^${escapeRe(scope)}:`, 'i');
-  const kept = alternativeId.filter((id) => !prefix.test(id));
-  return value ? [...kept, `${scope}:${value}`] : kept;
+  const ids = [...new Set(value.split(',').map((id) => id.trim()).filter(Boolean))];
+  const first = alternativeId.findIndex((id) => prefix.test(id));
+  const at = first < 0 ? alternativeId.length : first;
+  return [
+    ...alternativeId.slice(0, at),
+    ...ids.map((id) => `${scope}:${id}`),
+    ...alternativeId.slice(at).filter((id) => !prefix.test(id)),
+  ];
 }
 
 // GBIF v2 occurrence-density raster tile template. Keeps the literal `{z}/{x}/{y}` placeholders

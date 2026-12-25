@@ -46,8 +46,8 @@ one. Unassessed names are left out. See [TextTree syntax](/help/texttree#downloa
 ## "Changed by someone else"
 
 Someone saved the same record after you opened it, and Blixa doesn't overwrite their change.
-Blixa reloads the latest version, which replaces any unsaved edits in your form. Check what the
-other person changed (the **History** page shows it), then make your change again. In a modal
+On a name's **Details** tab, Blixa loads the latest version and keeps your unsaved edits. Check the
+form (the **History** page shows what the other person changed), then click **Save** again. In a modal
 (move, demote, promote) or a reference form, close it and start again.
 
 ## Someone is editing this name

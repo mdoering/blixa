@@ -114,8 +114,8 @@ Several people can work in a project at the same time:
   conflict". The lock is a warning, not a block, and it is released when you move on (or after a
   few minutes of inactivity). The **Activity** page lists all current locks.
 - If someone else saves the same name before you, your save is refused with **Changed by someone
-  else — reloading**, and the form reloads with their version so nothing is silently overwritten.
-  Re-apply your change and save again.
+  else**, so nothing is silently overwritten. The form then shows their version with your edits on
+  top. Check it and save again.
 
 See [Work together](/help/collaborate).
 

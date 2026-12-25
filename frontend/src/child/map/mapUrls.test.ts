@@ -4,9 +4,9 @@ import {
   colIdFrom,
   gbifCountUrl,
   gbifTileUrl,
-  scopedId,
+  scopedIds,
   withColId,
-  withScopedId,
+  withScopedIds,
 } from './mapUrls';
 
 const UUID = '7ddf754f-d193-4cc9-b351-99906754a03b';
@@ -44,45 +44,48 @@ describe('withColId', () => {
   });
 });
 
-describe('scopedId', () => {
-  test('strips the <scope>: prefix and returns the id', () => {
-    expect(scopedId(['col:X', 'ipni:123'], 'ipni')).toBe('123');
+describe('scopedIds', () => {
+  test('returns every id of the scope, in order, without the prefix', () => {
+    expect(scopedIds(['ipni:1', 'col:X', 'ipni:2'], 'ipni')).toEqual(['1', '2']);
   });
   test('is case-insensitive on the scope', () => {
-    expect(scopedId(['IPNI:123'], 'ipni')).toBe('123');
-    expect(scopedId(['ipni:123'], 'IPNI')).toBe('123');
+    expect(scopedIds(['IPNI:123'], 'ipni')).toEqual(['123']);
+    expect(scopedIds(['ipni:123'], 'IPNI')).toEqual(['123']);
   });
-  test('returns null when no matching scope entry is present', () => {
-    expect(scopedId(['col:X'], 'ipni')).toBeNull();
-  });
-  test('returns null for empty / missing input', () => {
-    expect(scopedId([], 'ipni')).toBeNull();
-    expect(scopedId(null, 'ipni')).toBeNull();
-    expect(scopedId(undefined, 'ipni')).toBeNull();
+  test('returns nothing when no matching scope entry is present, or for missing input', () => {
+    expect(scopedIds(['col:X'], 'ipni')).toEqual([]);
+    expect(scopedIds([], 'ipni')).toEqual([]);
+    expect(scopedIds(null, 'ipni')).toEqual([]);
+    expect(scopedIds(undefined, 'ipni')).toEqual([]);
   });
   test('treats regex metacharacters in the scope literally (escaped)', () => {
     // '.' must not act as a wildcard: scope 'a.b' must not match 'axb'.
-    expect(scopedId(['axb:9', 'a.b:5'], 'a.b')).toBe('5');
-    expect(withScopedId(['axb:9', 'a.b:1'], 'a.b', '2')).toEqual(['axb:9', 'a.b:2']);
+    expect(scopedIds(['axb:9', 'a.b:5'], 'a.b')).toEqual(['5']);
+    expect(withScopedIds(['axb:9', 'a.b:1'], 'a.b', '2')).toEqual(['axb:9', 'a.b:2']);
   });
 });
 
-describe('withScopedId', () => {
-  test('replaces an existing scope entry while preserving other entries (incl. col:)', () => {
-    expect(withScopedId(['col:X', 'ipni:1'], 'ipni', '2')).toEqual(['col:X', 'ipni:2']);
+describe('withScopedIds', () => {
+  test('replaces the ids of a scope in place and keeps every other entry (incl. col:)', () => {
+    expect(withScopedIds(['ipni:1', 'col:X'], 'ipni', '2')).toEqual(['ipni:2', 'col:X']);
+  });
+  test('takes several ids separated by commas, ignoring blanks and repeats', () => {
+    expect(withScopedIds(['ipni:1', 'col:X', 'ipni:2'], 'ipni', '1, 3,,3')).toEqual([
+      'ipni:1',
+      'ipni:3',
+      'col:X',
+    ]);
   });
   test('is case-insensitive on the scope it replaces', () => {
-    expect(withScopedId(['col:X', 'IPNI:1'], 'ipni', '2')).toEqual(['col:X', 'ipni:2']);
+    expect(withScopedIds(['col:X', 'IPNI:1'], 'ipni', '2')).toEqual(['col:X', 'ipni:2']);
   });
-  test('appends a new scope entry to a list with no existing entry for it', () => {
-    expect(withScopedId(['col:X'], 'ipni', '123')).toEqual(['col:X', 'ipni:123']);
+  test('appends to a list with no existing entry for the scope', () => {
+    expect(withScopedIds(['col:X'], 'ipni', '123')).toEqual(['col:X', 'ipni:123']);
+    expect(withScopedIds([], 'ipni', '123')).toEqual(['ipni:123']);
   });
-  test('an empty value drops/omits the scope entry rather than appending an empty one', () => {
-    expect(withScopedId(['col:X'], 'ipni', '')).toEqual(['col:X']);
-    expect(withScopedId(['col:X', 'ipni:1'], 'ipni', '')).toEqual(['col:X']);
-  });
-  test('works from an empty list', () => {
-    expect(withScopedId([], 'ipni', '123')).toEqual(['ipni:123']);
+  test('an empty value removes the ids of the scope', () => {
+    expect(withScopedIds(['col:X'], 'ipni', '')).toEqual(['col:X']);
+    expect(withScopedIds(['col:X', 'ipni:1', 'ipni:2'], 'ipni', '')).toEqual(['col:X']);
   });
 });
 

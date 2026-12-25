@@ -22,8 +22,11 @@ Next to the name are a few actions:
 Use this to correct a name or to record its nomenclature.
 
 1. Change any of the fields described below.
-2. Click **Save** at the bottom of the form. Fields you edited but didn't save are lost when you
-   select another name.
+2. Click **Save** at the bottom of the form, or **Discard changes** to go back to the saved values.
+
+**Unsaved changes** next to the buttons tells you that something isn't saved yet. Blixa asks before
+you leave a name with unsaved changes. They stay in the form while you use the other tabs, pick a
+nomenclatural genus, or move or match the name.
 
 | Field | What to enter |
 |---|---|
@@ -85,7 +88,7 @@ The fields shown depend on the rank:
   - **Gender** next to it shows the linked genus's gender and can't be edited here. It reads
     **Gender (unconfirmed)** while no genus is linked.
   - Tick **Gender agreement** if the epithet changes its ending to match the genus gender (e.g.
-    *alba*/*albus*). Then click **Save**.
+    *alba*/*albus*). Then click **Save**. A dash in the box means that nobody has recorded it yet.
 
 ### Identifiers
 
@@ -96,7 +99,7 @@ there.
 To edit them, the project needs **Identifier scopes** (set under **Project → Settings**):
 
 1. Click the pencil (**Edit identifiers**) next to the chips.
-2. Fill in the field for each scope, for example **IPNI**.
+2. Fill in the field for each scope, for example **IPNI**. Separate several ids with commas.
 3. Click **Save**.
 
 ### Parsed name
@@ -126,8 +129,9 @@ Blixa protects you from silently overwriting a colleague's work:
 - While someone else is editing a name, an orange banner says **"… is editing this name — your
   changes may conflict."**, and a lock icon shows on its row in the tree and on the Names page.
 - If someone saved the name after you opened it, your **Save** is refused with **Changed by
-  someone else — reloading**. The form then reloads with their version. Your unsaved edits are
-  discarded, so enter them again if they are still needed.
+  someone else**. The form then shows their version with your unsaved edits on top. If you both
+  changed the same field, an orange box shows their value. Check the form, then click **Save** again,
+  or **Discard changes** to keep theirs.
 
 See [Work together](/help/collaborate) for how locks work.
 

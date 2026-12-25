@@ -37,14 +37,14 @@ import { getAiConfig } from '../api/ai';
 import { revalidateSubtree } from '../api/issues';
 import { getReference } from '../api/references';
 import BhlPageModal from './BhlPageModal';
-import type { NameUsage, UpdateUsagePayload } from '../api/types';
+import type { UpdateUsagePayload } from '../api/types';
 import CurieId from '../components/CurieId';
 import InfoLabel from '../components/InfoLabel';
 import ClassificationBar from './ClassificationBar';
 import NameHeader from './NameHeader';
 import EntitySelect from '../child/EntitySelect';
 import NameRelationsTab, { referenceOption, referenceOptions } from '../child/NameRelationsTab';
-import { colIdFrom, scopedId, withScopedId } from '../child/map/mapUrls';
+import { colIdFrom, withScopedIds } from '../child/map/mapUrls';
 import ReferencesTab from '../child/ReferencesTab';
 import TypeMaterialTab from '../child/TypeMaterialTab';
 import UsageDiscussionsTab from '../discussions/UsageDiscussionsTab';
@@ -60,6 +60,14 @@ import { useUsageLock } from '../lock/useUsageLock';
 import IssueList from './IssueList';
 import Synonymy from './Synonymy';
 import AiSuggestModal from './AiSuggestModal';
+import UnsavedEditsGuard from './UnsavedEditsGuard';
+import {
+  describeField,
+  editedFields,
+  mergeEdits,
+  toFormValues,
+  type EditableFields,
+} from './usageForm';
 
 const STATUS_OPTIONS = [
   { value: 'ACCEPTED', label: 'Accepted' },
@@ -121,49 +129,10 @@ function nameWarningFor(
   return null;
 }
 
-interface EditableFields {
-  scientificName: string;
-  authorship: string;
-  rank: string;
-  status: string;
-  publishedInReferenceId: number | '';
-  publishedInYear: number | '';
-  publishedInPage: string;
-  publishedInPageLink: string;
-  nomStatus: string;
-  // Grammatical gender: editable on a genus (its own gender); on a bi/trinomial the parent genus
-  // defines it and only genderAgreement is editable.
-  gender: string;
-  genderAgreement: boolean;
-  etymology: string;
-  remarks: string;
-  // One entry per project.identifierScopes scope (e.g. "ipni"), keyed by the bare scope -- seeded
-  // from usage.alternativeId's matching `<scope>:<id>` entry (see the identifiers-seeding effect
-  // below) and folded back into alternativeId on save (see the mutation's alternativeId build).
-  // Dynamic per-project, so plain string keys rather than a fixed field per scope.
-  identifiers: Record<string, string>;
-}
-
-function toFormValues(u: NameUsage): EditableFields {
-  return {
-    scientificName: u.scientificName ?? '',
-    authorship: u.authorship ?? '',
-    rank: u.rank ?? '',
-    status: u.status ?? 'ACCEPTED',
-    publishedInReferenceId: u.publishedInReferenceId ?? '',
-    publishedInYear: u.publishedInYear ?? '',
-    publishedInPage: u.publishedInPage ?? '',
-    publishedInPageLink: u.publishedInPageLink ?? '',
-    nomStatus: u.nomStatus ?? '',
-    gender: u.gender ?? '',
-    genderAgreement: u.genderAgreement ?? false,
-    etymology: u.etymology ?? '',
-    remarks: u.remarks ?? '',
-    // Seeded separately by the identifiers-seeding effect below, once the project's
-    // identifierScopes are known -- empty here so a usage-only reseed (e.g. after save, or a 409
-    // conflict refetch) doesn't wipe out already-seeded identifier fields.
-    identifiers: {},
-  };
+// Form values together with the name (project and usage id) they belong to.
+interface NamedValues {
+  name: string;
+  values: EditableFields;
 }
 
 export interface TaxonDetailProps {
@@ -176,7 +145,7 @@ export interface TaxonDetailProps {
 
 // Views + edits one name usage's fields, plus its synonyms/accepted targets and validation
 // issues. Save is optimistic-locked on the loaded `version`: a 409 (someone else saved first)
-// reloads the usage and reseeds the form instead of clobbering their change.
+// reloads the usage and keeps the user's edits on top of it, pointing out the fields both changed.
 export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailProps) {
   const queryClient = useQueryClient();
 
@@ -200,7 +169,7 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
       publishedInPageLink: '',
       nomStatus: '',
       gender: '',
-      genderAgreement: false,
+      genderAgreement: null,
       etymology: '',
       remarks: '',
       identifiers: {},
@@ -254,7 +223,7 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
   // settings page). project.identifierScopes is now a list of {scope, datasetKey} objects (the
   // datasetKey drives CLB matching, unused by this per-scope-field logic) -- reduce to the bare
   // scope strings this form has always worked with. scopesKey is a primitive (not the array
-  // itself) so the identifiers-seeding effect below only reruns when the actual scope list
+  // itself) so the seeding effect below only reruns when the actual scope list
   // changes, not on every render's fresh `?? []`/`.map(...)` array literal.
   const scopes = (project?.identifierScopes ?? []).map((s) => s.scope);
   const scopesKey = scopes.join(' ');
@@ -292,43 +261,52 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
     queryFn: () => getUsageCounts(pid, usageId),
   });
 
-  useEffect(() => {
-    if (usage) {
-      const values = toFormValues(usage);
-      form.setValues(values);
-      form.resetDirty(values);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [usage]);
+  // The values the form was last seeded with: what the server has, as far as we know. The difference
+  // to the form's own values is what the user edited and hasn't saved. `name` tells which name they
+  // belong to.
+  const nameKey = `${pid}/${usageId}`;
+  const [loaded, setLoaded] = useState<NamedValues | null>(null);
+  // Fields that changed on the server while the user was editing them.
+  const [conflicts, setConflicts] = useState<string[]>([]);
+  const edited =
+    canEdit && loaded?.name === nameKey ? editedFields(loaded.values, form.values) : [];
+  const conflicting = conflicts.filter((field) => edited.includes(field));
 
-  // Seeds the per-scope identifier fields from usage.alternativeId once the project's
-  // identifierScopes are known. Kept as its own effect (rather than folded into toFormValues
-  // above) so a project whose scopes resolve a tick after the usage doesn't reset the rest of the
-  // form -- and it's declared after the effect above so, when both fire together (e.g. switching
-  // to a different taxon), this one's seeding wins over that effect's `identifiers: {}` default.
+  // Seeds the form when a name is opened, and again whenever its data changes: after a save, but also
+  // after picking a genus, moving it, or matching it to COL. Edits not saved yet survive the latter.
+  // Also reruns once the project's identifierScopes are known, which adds the identifier fields.
   useEffect(() => {
-    if (usage && scopes.length > 0) {
-      const identifiers: Record<string, string> = {};
-      for (const scope of scopes) {
-        identifiers[scope] = scopedId(usage.alternativeId, scope) ?? '';
-      }
-      form.setFieldValue('identifiers', identifiers);
+    if (!usage) return;
+    const next = toFormValues(usage, scopes);
+    if (loaded?.name === nameKey) {
+      const merged = mergeEdits(loaded.values, form.values, next);
+      form.setValues(merged.values);
+      setConflicts((c) => [...new Set([...c, ...merged.conflicts])]);
+    } else {
+      form.setValues(next);
+      setConflicts([]);
     }
+    setLoaded({ name: nameKey, values: next });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [usage, scopesKey]);
 
+  function discardEdits() {
+    if (loaded) form.setValues(loaded.values);
+    setConflicts([]);
+  }
+
   const mutation = useMutation({
-    mutationFn: (values: EditableFields) => {
+    mutationFn: ({ values }: NamedValues) => {
       if (!usage) throw new Error('usage not loaded yet');
       // Full replace: carry over the loaded usage's values for fields this form doesn't expose,
       // so saving doesn't null them out (see UpdateUsagePayload).
-      // alternativeId: fold each configured scope's field value into the loaded usage's
-      // alternativeId (withScopedId drops any existing `<scope>:` entry and appends the new one,
-      // or drops it entirely when the field is empty) -- preserves col: and any scope this
-      // project doesn't have a field for.
+      // alternativeId: only the scopes the user edited are rewritten. Everything else stays as
+      // loaded, including col: and any scope this project doesn't have a field for.
       let alternativeId = usage.alternativeId ?? [];
       for (const scope of scopes) {
-        alternativeId = withScopedId(alternativeId, scope, values.identifiers[scope] ?? '');
+        if (edited.includes(`identifiers.${scope}`)) {
+          alternativeId = withScopedIds(alternativeId, scope, values.identifiers[scope]);
+        }
       }
       const payload: UpdateUsagePayload = {
         scientificName: values.scientificName,
@@ -343,10 +321,15 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
         publishedInYear: values.publishedInYear === '' ? undefined : values.publishedInYear,
         publishedInPage: values.publishedInPage || undefined,
         publishedInPageLink: values.publishedInPageLink || undefined,
-        // Gender belongs to the genus; a bi/trinomial only carries genderAgreement (its own gender
-        // stays null and is derived from the parent). Suprageneric: neither.
-        gender: values.rank === 'genus' ? values.gender || undefined : undefined,
-        genderAgreement: usage.specificEpithet ? values.genderAgreement : undefined,
+        // Gender belongs to the genus; a bi/trinomial only carries genderAgreement. What the form
+        // doesn't show for this rank is carried over, unless the rank itself changes.
+        gender:
+          values.rank === 'genus'
+            ? values.gender || undefined
+            : values.rank === usage.rank
+              ? (usage.gender ?? undefined)
+              : undefined,
+        genderAgreement: values.genderAgreement ?? undefined,
         extinct: usage.extinct ?? undefined,
         environment: usage.environment ?? undefined,
         temporalRangeStart: usage.temporalRangeStart ?? undefined,
@@ -358,7 +341,10 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
       };
       return updateUsage(pid, usageId, payload);
     },
-    onSuccess: async () => {
+    onSuccess: async (_saved, submitted) => {
+      // What was submitted is no longer an unsaved edit; anything typed since still is.
+      setLoaded((current) => (current?.name === submitted.name ? submitted : current));
+      setConflicts([]);
       // Collapse the identifiers section back to its read-only chip view, now showing whatever
       // was just saved.
       setEditingIds(false);
@@ -371,20 +357,12 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
     },
     onError: async (e) => {
       if (e instanceof ApiError && e.status === 409) {
+        // The seeding effect above puts the user's edits on top of the reloaded values.
+        await usageQuery.refetch();
         notifications.show({
           color: 'orange',
-          message: 'Changed by someone else — reloading',
+          message: 'Changed by someone else. Your edits are kept: check the form and save again',
         });
-        // Reseed directly from the refetch result rather than relying on the `usage`-keyed
-        // effect below: TanStack Query's structural sharing can return the SAME `data` reference
-        // when the refetched usage is unchanged from what's already cached, which would mean the
-        // effect never re-fires and the user's stale edit stays showing in the form.
-        const result = await usageQuery.refetch();
-        if (result.data) {
-          const values = toFormValues(result.data);
-          form.setValues(values);
-          form.resetDirty(values);
-        }
         return;
       }
       notifications.show({ color: 'red', message: messageFor(e, 'Save failed') });
@@ -483,6 +461,11 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
 
   return (
     <Box>
+      <UnsavedEditsGuard
+        unsaved={edited.length > 0}
+        name={usage.scientificName}
+        onDiscard={discardEdits}
+      />
       <Box mb="xs">
         <NameHeader
           pid={pid}
@@ -574,7 +557,7 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
         </Tabs.List>
 
         <Tabs.Panel value="details" pt="md">
-          <form onSubmit={form.onSubmit((v) => mutation.mutate(v))}>
+          <form onSubmit={form.onSubmit((values) => mutation.mutate({ name: nameKey, values }))}>
             {/* Native DOM onInput, not the mantine form's onValuesChange: real user typing/selection
                 bubbles a native input event up to the fieldset, but the form-seeding effects above
                 (form.setValues/setFieldValue) are programmatic and never dispatch one -- so this
@@ -749,7 +732,8 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
                       }
                       aria-label="Gender agreement"
                       disabled={!canEdit}
-                      checked={form.values.genderAgreement}
+                      checked={form.values.genderAgreement ?? false}
+                      indeterminate={form.values.genderAgreement == null}
                       onChange={(e) => {
                         claim();
                         form.setFieldValue('genderAgreement', e.currentTarget.checked);
@@ -764,6 +748,7 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
                         <TextInput
                           key={scope}
                           label={scope.toUpperCase()}
+                          placeholder="Separate several ids with commas"
                           {...form.getInputProps(`identifiers.${scope}`)}
                         />
                       ))}
@@ -791,10 +776,30 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
                   ))}
                 <Textarea label="Etymology" rows={2} {...form.getInputProps('etymology')} />
                 <Textarea label="Remarks" rows={2} {...form.getInputProps('remarks')} />
+                {conflicting.length > 0 && (
+                  <Alert color="orange" variant="light" title="Changed while you were editing">
+                    Saving replaces these values with yours:
+                    {conflicting.map((field) => (
+                      <Text key={field} size="sm" style={{ overflowWrap: 'anywhere' }}>
+                        {describeField(loaded!.values, field)}
+                      </Text>
+                    ))}
+                  </Alert>
+                )}
                 <Group>
                   <Button type="submit" loading={mutation.isPending} disabled={!canEdit}>
                     Save
                   </Button>
+                  {edited.length > 0 && (
+                    <>
+                      <Button variant="subtle" color="gray" onClick={discardEdits}>
+                        Discard changes
+                      </Button>
+                      <Text size="sm" c="dimmed">
+                        Unsaved changes
+                      </Text>
+                    </>
+                  )}
                 </Group>
               </Stack>
             </fieldset>
