@@ -156,32 +156,31 @@ export interface NameUsage {
 }
 
 // Mirrors backend UpdateNameUsageRequest: a full replace of every writable field, NOT a partial
-// patch -- callers must carry over the loaded usage's current values for fields not exposed in
-// the edit form (parentId, namePhrase, gender, extinct, environment, temporalRangeStart/End,
-// alternativeId -- a later per-scope-identifier form will populate alternativeId directly), or
-// those fields would be wiped out on save. `version` is the loaded usage's version, for
-// optimistic locking (a stale version -> 409).
+// patch -- callers must carry over the loaded usage's current values for the fields they don't
+// change, or those are wiped out on save. Every key is therefore required (`| undefined`, not `?`):
+// leaving one out is a compile error, while passing undefined clears the field on purpose.
+// `version` is the loaded usage's version, for optimistic locking (a stale version -> 409).
 export interface UpdateUsagePayload {
   scientificName: string;
-  authorship?: string;
+  authorship: string | undefined;
   rank: string;
   status: string;
-  parentId?: number;
-  namePhrase?: string;
-  nomStatus?: string;
-  publishedInReferenceId?: number;
-  publishedInYear?: number;
-  publishedInPage?: string;
-  publishedInPageLink?: string;
-  gender?: string;
-  genderAgreement?: boolean;
-  extinct?: boolean;
-  environment?: string[];
-  temporalRangeStart?: string;
-  temporalRangeEnd?: string;
-  etymology?: string;
-  remarks?: string;
-  alternativeId?: string[];
+  parentId: number | undefined;
+  namePhrase: string | undefined;
+  nomStatus: string | undefined;
+  publishedInReferenceId: number | undefined;
+  publishedInYear: number | undefined;
+  publishedInPage: string | undefined;
+  publishedInPageLink: string | undefined;
+  gender: string | undefined;
+  genderAgreement: boolean | undefined;
+  extinct: boolean | undefined;
+  environment: string[] | undefined;
+  temporalRangeStart: string | undefined;
+  temporalRangeEnd: string | undefined;
+  etymology: string | undefined;
+  remarks: string | undefined;
+  alternativeId: string[] | undefined;
   version: number;
 }
 

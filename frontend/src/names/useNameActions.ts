@@ -40,12 +40,14 @@ function toUpdatePayload(usage: NameUsage, status: string): UpdateUsagePayload {
     publishedInPage: usage.publishedInPage ?? undefined,
     publishedInPageLink: usage.publishedInPageLink ?? undefined,
     gender: usage.gender ?? undefined,
+    genderAgreement: usage.genderAgreement ?? undefined,
     extinct: usage.extinct ?? undefined,
     environment: usage.environment ?? undefined,
     temporalRangeStart: usage.temporalRangeStart ?? undefined,
     temporalRangeEnd: usage.temporalRangeEnd ?? undefined,
     etymology: usage.etymology ?? undefined,
     remarks: usage.remarks ?? undefined,
+    alternativeId: usage.alternativeId,
     version: usage.version,
   };
 }

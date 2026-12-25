@@ -71,6 +71,40 @@ test('unassessed <-> synonym/misapplied are disabled with a hint (only Demote/Pr
   expect(screen.getByText('Accepted').closest('button')).toBeEnabled();
 });
 
+test('changing the status keeps every other field, identifiers and gender agreement included', async () => {
+  let sent: Record<string, unknown> | undefined;
+  server.use(
+    http.get('/api/projects/3/usages/10', () =>
+      HttpResponse.json({
+        id: 10,
+        version: 4,
+        status: 'ACCEPTED',
+        scientificName: 'Panthera leo',
+        rank: 'species',
+        alternativeId: ['col:4CGXP', 'gbif:5219404'],
+        genderAgreement: true,
+      }),
+    ),
+    http.put('/api/projects/3/usages/10', async ({ request }) => {
+      sent = (await request.json()) as Record<string, unknown>;
+      return HttpResponse.json({ id: 10, version: 5 });
+    }),
+  );
+  renderWithProviders(<NameActionMenu pid={3} usage={usage} canEdit onSelect={() => {}} />);
+
+  await userEvent.click(screen.getByLabelText('Actions'));
+  await userEvent.click(await screen.findByText('Change status'));
+  await userEvent.click(await screen.findByText('Unassessed'));
+
+  await waitFor(() => expect(sent).toBeDefined());
+  expect(sent).toMatchObject({
+    status: 'UNASSESSED',
+    version: 4,
+    alternativeId: ['col:4CGXP', 'gbif:5219404'],
+    genderAgreement: true,
+  });
+});
+
 test('add-child/add-synonym are hidden for a non-accepted usage (backend 400s both)', async () => {
   renderWithProviders(
     <NameActionMenu pid={3} usage={synonymUsage} canEdit onSelect={() => {}} />,
