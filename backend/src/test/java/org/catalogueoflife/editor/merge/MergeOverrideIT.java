@@ -174,7 +174,7 @@ class MergeOverrideIT extends AbstractPostgresIT {
             .param("entity", "name").param("category", "MATCHED"))
         .andExpect(status().isOk())
         .andReturn().getResponse().getContentAsString();
-    JsonNode matchedRows = json.readTree(matchedMapping);
+    JsonNode matchedRows = json.readTree(matchedMapping).get("items");
     assertThat(matchedRows).hasSize(1);
     assertThat(matchedRows.get(0).get("sourceId").asString()).isEqualTo(String.valueOf(srcFuzzy.getId()));
     assertThat(matchedRows.get(0).get("targetId").asString()).isEqualTo(String.valueOf(targetLeo.getId()));
@@ -183,7 +183,7 @@ class MergeOverrideIT extends AbstractPostgresIT {
             .param("entity", "name").param("category", "NEW"))
         .andExpect(status().isOk())
         .andReturn().getResponse().getContentAsString();
-    JsonNode newRows = json.readTree(newMapping);
+    JsonNode newRows = json.readTree(newMapping).get("items");
     assertThat(newRows).hasSize(2);
     for (JsonNode row : newRows) {
       assertThat(row.get("targetId").isNull()).isTrue();

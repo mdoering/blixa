@@ -37,6 +37,28 @@ class NameMatcherTest {
   }
 
   @Test
+  void aSubgenusWithinASpeciesNameMakesNoDifference() {
+    NameUsage a = new NameUsage();
+    a.setGenus("Aedes");
+    a.setInfragenericEpithet("Stegomyia");
+    a.setSpecificEpithet("aegypti");
+    a.setRank("species");
+    NameUsage b = new NameUsage();
+    b.setGenus("Aedes");
+    b.setSpecificEpithet("aegypti");
+    b.setRank("species");
+    assertEquals(NameMatcher.canonicalKey(a), NameMatcher.canonicalKey(b));
+
+    // but it is what tells subgenera apart
+    a.setSpecificEpithet(null);
+    a.setRank("subgenus");
+    b.setSpecificEpithet(null);
+    b.setInfragenericEpithet("Ochlerotatus");
+    b.setRank("subgenus");
+    assertNotEquals(NameMatcher.canonicalKey(a), NameMatcher.canonicalKey(b));
+  }
+
+  @Test
   void genusVsSpeciesOfTheSameSpellingProduceDifferentKeys() {
     // Same spelled core ("Aloe"), differing only by rank -- the rank qualifier must keep these
     // apart so a genus never canonical-key-matches a species (or vice versa) of the same name.

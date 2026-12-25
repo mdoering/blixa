@@ -209,7 +209,8 @@ class MergePlanIT extends AbstractPostgresIT {
             .param("entity", "name").param("category", "NEW"))
         .andExpect(status().isOk())
         .andReturn().getResponse().getContentAsString();
-    JsonNode mappingRows = json.readTree(mappingBody);
+    JsonNode mappingRows = json.readTree(mappingBody).get("items");
+    assertThat(json.readTree(mappingBody).get("total").asInt()).isEqualTo(2);
     assertThat(mappingRows).hasSize(2);
     Set<String> newSourceIds = new HashSet<>();
     for (JsonNode row : mappingRows) {
@@ -226,7 +227,7 @@ class MergePlanIT extends AbstractPostgresIT {
             .param("entity", "name").param("category", "MATCHED"))
         .andExpect(status().isOk())
         .andReturn().getResponse().getContentAsString();
-    JsonNode matchedRows = json.readTree(matchedBody);
+    JsonNode matchedRows = json.readTree(matchedBody).get("items");
     assertThat(matchedRows).hasSize(1);
     JsonNode matchedRow = matchedRows.get(0);
     assertThat(matchedRow.get("sourceId").asString()).isEqualTo(String.valueOf(srcMatched.getId()));
@@ -239,7 +240,7 @@ class MergePlanIT extends AbstractPostgresIT {
             .param("entity", "reference"))
         .andExpect(status().isOk())
         .andReturn().getResponse().getContentAsString();
-    JsonNode refRows = json.readTree(refMappingBody);
+    JsonNode refRows = json.readTree(refMappingBody).get("items");
     assertThat(refRows).hasSize(2);
     for (JsonNode row : refRows) {
       if (row.get("sourceId").asString().equals(String.valueOf(srcMatchedRef.getId()))) {
@@ -317,7 +318,8 @@ class MergePlanIT extends AbstractPostgresIT {
             .param("entity", "name").param("page", "100").param("size", "50"))
         .andExpect(status().isOk())
         .andReturn().getResponse().getContentAsString();
-    JsonNode pastEndRows = json.readTree(pastEndBody);
+    JsonNode pastEndRows = json.readTree(pastEndBody).get("items");
+    assertThat(json.readTree(pastEndBody).get("total").asInt()).isEqualTo(1);
     assertThat(pastEndRows.isArray()).isTrue();
     assertThat(pastEndRows).isEmpty();
   }

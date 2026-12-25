@@ -91,6 +91,12 @@ export interface MappingRow extends Candidate {
   targetStatus?: string | null;
 }
 
+// Mirrors dto.MappingPage; total counts all rows of the filter.
+export interface MappingPage {
+  items: MappingRow[];
+  total: number;
+}
+
 // Mirrors dto.MergeOverride -- one curator-submitted correction to a Candidate already sitting in a
 // PLANNED run's stored plan (Task 10). targetId is required (and validated server-side) when
 // category is MATCHED, ignored/forced null when category is NEW -- POSSIBLE_* are not valid
@@ -137,11 +143,16 @@ export function getMergeMapping(
   page = 0,
   size = 50,
   statusDiffers = false,
-): Promise<MappingRow[]> {
+): Promise<MappingPage> {
   const params = new URLSearchParams({ entity, page: String(page), size: String(size) });
   if (category) params.set('category', category);
   if (statusDiffers) params.set('statusDiffers', 'true');
-  return api<MappingRow[]>(`/api/projects/${targetId}/merge/${runId}/mapping?${params.toString()}`);
+  return api<MappingPage>(`/api/projects/${targetId}/merge/${runId}/mapping?${params.toString()}`);
+}
+
+// Drops a PLANNED run that was not applied.
+export function discardMerge(targetId: number, runId: number): Promise<void> {
+  return api<void>(`/api/projects/${targetId}/merge/${runId}`, { method: 'DELETE' });
 }
 
 // Submits curator corrections to a still-PLANNED run's stored plan -- Task 10. Returns the updated

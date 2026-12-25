@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { renderWithProviders } from '../test/utils';
 import { server, http, HttpResponse } from '../test/server';
 import MergeModal from './MergeModal';
@@ -354,7 +354,7 @@ test('"Review mapping" toggles the Names/References mapping tables (Task 10) int
         baseRun({ status: 'PLANNED', metrics: mixedMetrics, plannedAt: '2026-07-11T00:00:05Z' }),
       ),
     ),
-    http.get('/api/projects/5/merge/100/mapping', () => HttpResponse.json([])),
+    http.get('/api/projects/5/merge/100/mapping', () => HttpResponse.json({ items: [], total: 0 })),
   );
 
   renderWithProviders(<MergeModal opened onClose={() => {}} targetId={5} />);
@@ -406,7 +406,9 @@ test('rejecting a MATCHED name in the mapping table refreshes the Impact metrics
     ),
     http.get('/api/projects/5/merge/100/mapping', ({ request }) => {
       const entity = new URL(request.url).searchParams.get('entity');
-      return HttpResponse.json(entity === 'name' ? [matchedNameRow] : []);
+      return HttpResponse.json(
+        entity === 'name' ? { items: [matchedNameRow], total: 1 } : { items: [], total: 0 },
+      );
     }),
     http.put('/api/projects/5/merge/100/overrides', () =>
       HttpResponse.json(
@@ -427,4 +429,83 @@ test('rejecting a MATCHED name in the mapping table refreshes the Impact metrics
 
   await waitFor(() => expect(screen.getByText('matched 4')).toBeInTheDocument());
   expect(screen.getByText('new 11')).toBeInTheDocument();
+});
+
+// A planned run with one matched name in its mapping, open again from an earlier visit.
+function plannedRun(calls: string[], deleted = { value: false }) {
+  const planned = baseRun({ status: 'PLANNED', metrics: mixedMetrics, plannedAt: '2026-07-11T00:00:05Z' });
+  server.use(
+    projectsList,
+    http.get('/api/projects/5/merge/latest', () =>
+      deleted.value ? new HttpResponse(null, { status: 204 }) : HttpResponse.json(planned),
+    ),
+    http.get('/api/projects/5/merge/100', () => HttpResponse.json(planned)),
+    http.get('/api/projects/5/merge/100/mapping', () =>
+      HttpResponse.json({
+        items: [{ sourceId: 'n1', category: 'MATCHED', targetId: 't1', score: 1, sourceLabel: 'Aus bus', targetLabel: 'Aus bus L.' }],
+        total: 1,
+      }),
+    ),
+    http.put('/api/projects/5/merge/100/overrides', async ({ request }) => {
+      calls.push(`save ${JSON.stringify(await request.json())}`);
+      return HttpResponse.json(planned);
+    }),
+    http.post('/api/projects/5/merge/100/apply', () => {
+      calls.push('apply');
+      return HttpResponse.json({ ...planned, status: 'APPLYING' }, { status: 202 });
+    }),
+    http.delete('/api/projects/5/merge/100', () => {
+      calls.push('discard');
+      deleted.value = true;
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+}
+
+async function rejectTheMatch() {
+  await userEvent.click(await screen.findByRole('button', { name: 'Review mapping' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Reject' }));
+}
+
+test('applying saves corrections first, also those made before the mapping was hidden', async () => {
+  const calls: string[] = [];
+  plannedRun(calls);
+  renderWithProviders(<MergeModal opened onClose={() => {}} targetId={5} />);
+  await rejectTheMatch();
+  await userEvent.click(screen.getByRole('button', { name: 'Hide mapping' }));
+
+  await userEvent.click(screen.getByRole('button', { name: 'Save corrections and apply' }));
+
+  await waitFor(() => expect(calls).toHaveLength(2));
+  expect(calls).toEqual([
+    'save [{"entity":"name","sourceId":"n1","category":"NEW","targetId":null}]',
+    'apply',
+  ]);
+});
+
+test('closing with unsaved corrections asks first', async () => {
+  plannedRun([]);
+  const onClose = vi.fn();
+  renderWithProviders(<MergeModal opened onClose={onClose} targetId={5} />);
+  await rejectTheMatch();
+
+  await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+  expect(await screen.findByText(/1 correction to the mapping is not saved yet/)).toBeInTheDocument();
+  expect(onClose).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole('button', { name: 'Close anyway' }));
+  expect(onClose).toHaveBeenCalled();
+});
+
+test('a planned merge can be discarded, which leads back to picking a source', async () => {
+  const calls: string[] = [];
+  plannedRun(calls);
+  renderWithProviders(<MergeModal opened onClose={() => {}} targetId={5} />);
+
+  const discard = await screen.findByRole('button', { name: 'Discard plan' });
+  await userEvent.click(discard);
+  const dialog = await screen.findByRole('dialog', { name: 'Discard this merge plan?' });
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Discard plan' }));
+
+  expect(await screen.findByRole('button', { name: 'Start merge' })).toBeInTheDocument();
+  expect(calls).toEqual(['discard']);
 });

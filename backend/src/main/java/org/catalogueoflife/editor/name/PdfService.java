@@ -6,6 +6,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -26,6 +28,8 @@ public class PdfService {
   // only -- a client can declare application/pdf on arbitrary bytes -- so trusting it alone would
   // let that lie through; the magic bytes are the only thing actually checked.
   private static final byte[] PDF_MAGIC = "%PDF-".getBytes(StandardCharsets.US_ASCII);
+
+  private static final Logger LOG = LoggerFactory.getLogger(PdfService.class);
 
   private final Path dir;
   private final long maxBytes;
@@ -61,13 +65,29 @@ public class PdfService {
     if (!startsWithPdfMagic(bytes)) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "file is not a PDF");
     }
-    String filename = "p" + projectId + "-r" + refId + "-" + shortUuid() + ".pdf";
+    String filename = newFilename(projectId, refId);
     try {
       Files.write(dir.resolve(filename), bytes);
     } catch (IOException e) {
       throw new UncheckedIOException("failed to store pdf " + filename, e);
     }
     return filename;
+  }
+
+  /** Copies a stored PDF for another reference. Returns the copy's filename, or null if it fails. */
+  public String copy(String filename, int projectId, int refId) {
+    String target = newFilename(projectId, refId);
+    try {
+      Files.copy(resolve(filename), dir.resolve(target));
+      return target;
+    } catch (IOException e) {
+      LOG.warn("failed to copy pdf {}", filename, e);
+      return null;
+    }
+  }
+
+  private static String newFilename(int projectId, int refId) {
+    return "p" + projectId + "-r" + refId + "-" + shortUuid() + ".pdf";
   }
 
   /** Best-effort delete; a missing file or any IO failure is silently swallowed. */

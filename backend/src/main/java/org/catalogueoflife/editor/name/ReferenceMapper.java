@@ -11,7 +11,6 @@ import org.apache.ibatis.annotations.Results;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 import org.catalogueoflife.editor.name.dto.ContainerTitleFacet;
-import org.catalogueoflife.editor.name.dto.ScoredId;
 
 @Mapper
 public interface ReferenceMapper {
@@ -25,14 +24,14 @@ public interface ReferenceMapper {
       INSERT INTO reference (project_id, id, alternative_id, citation, citation_manual, type, author,
                               editor, title, title_short, container_title, container_title_short, issued,
                               volume, issue, page, publisher, doi, isbn, issn, link, accessed, remarks,
-                              modified_by)
+                              bhl_item_id, pdf, modified_by)
       VALUES (#{projectId}, #{id}, #{alternativeId,typeHandler=org.catalogueoflife.editor.name.StringArrayTypeHandler},
               #{citation}, #{citationManual}, #{type},
               #{author,typeHandler=org.catalogueoflife.editor.name.CslNameListTypeHandler},
               #{editor,typeHandler=org.catalogueoflife.editor.name.CslNameListTypeHandler},
               #{title}, #{titleShort}, #{containerTitle}, #{containerTitleShort}, #{issued},
               #{volume}, #{issue}, #{page}, #{publisher}, #{doi}, #{isbn}, #{issn}, #{link},
-              #{accessed}, #{remarks}, #{modifiedBy})
+              #{accessed}, #{remarks}, #{bhlItemId}, #{pdf}, #{modifiedBy})
       """)
   void insert(Reference r);
 
@@ -46,6 +45,17 @@ public interface ReferenceMapper {
       @Result(property = "editor", column = "editor", typeHandler = CslNameListTypeHandler.class)
   })
   Reference findByIdInProject(@Param("projectId") int projectId, @Param("id") int id);
+
+  @Select("""
+      SELECT * FROM reference
+      WHERE project_id = #{projectId}
+        AND id = ANY(#{ids,typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler})
+      """)
+  @ResultMap("referenceResult")
+  List<Reference> findByIds(@Param("projectId") int projectId, @Param("ids") List<Integer> ids);
+
+  @Select("SELECT id FROM reference WHERE project_id = #{projectId} ORDER BY id")
+  List<Integer> findIds(@Param("projectId") int projectId);
 
   // Which of the given reference ids actually exist in this project -- ValidationService uses this
   // to detect a usage's dangling taxonomic reference_id[] entries (DanglingReferenceRule). Callers
@@ -152,20 +162,6 @@ public interface ReferenceMapper {
       """)
   long searchCount(@Param("projectId") int projectId, @Param("q") String q,
       @Param("yearFrom") Integer yearFrom, @Param("yearTo") Integer yearTo);
-
-  // Best trigram-similar target reference by citation, for merge.ReferenceMatcher's POSSIBLE
-  // fuzzy-citation fallback (no exact DOI/citation match) -- uses the reference_citation_trgm GIN
-  // index (V3__name_core.sql). Caller must guard a null/blank citation before calling this: `%`
-  // against a null parameter never matches, but MyBatis would still round-trip a NULL bind.
-  // Null when nothing clears the threshold.
-  @Select("""
-      SELECT id, similarity(citation, #{citation}) AS score FROM reference
-      WHERE project_id = #{projectId} AND citation % #{citation}
-        AND similarity(citation, #{citation}) >= #{threshold}
-      ORDER BY score DESC LIMIT 1
-      """)
-  ScoredId findFuzzyCitation(@Param("projectId") int projectId, @Param("citation") String citation,
-      @Param("threshold") double threshold);
 
   @Delete("DELETE FROM reference WHERE project_id = #{projectId} AND id = #{id}")
   int delete(@Param("projectId") int projectId, @Param("id") int id);

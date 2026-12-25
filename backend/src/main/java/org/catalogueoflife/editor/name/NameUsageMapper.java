@@ -12,7 +12,6 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 import org.catalogueoflife.editor.name.dto.IdStatus;
 import org.catalogueoflife.editor.name.dto.RankName;
-import org.catalogueoflife.editor.name.dto.ScoredId;
 import org.catalogueoflife.editor.name.dto.UsageCounts;
 
 @Mapper
@@ -183,22 +182,20 @@ public interface NameUsageMapper {
   List<Integer> searchIds(@Param("projectId") int projectId, @Param("q") String q,
       @Param("rank") String rank, @Param("status") String status);
 
-  // Best trigram-similar usage in targetProjectId for a source name that had no exact
-  // canonical-key candidate -- merge.NameMatcher's POSSIBLE_FUZZY fallback (see NameMatcher.match).
-  // `%` is pg_trgm's similarity operator (uses name_usage_sciname_trgm, the same GIN index
-  // searchItems' q filter relies on); the explicit similarity(...) >= threshold clause makes the
-  // cutoff self-contained in the query rather than depending on a session-level
-  // pg_trgm.similarity_threshold GUC. rank-qualified (like the exact canonicalKey path) so a source
-  // species never fuzzy-matches a target genus (or vice versa) of similar spelling. Null when
-  // nothing clears the threshold.
+  // Every usage with only what matching names and walking the tree need, which is a fraction of
+  // findAllByProject's rows.
   @Select("""
-      SELECT id, similarity(scientific_name, #{name}) AS score FROM name_usage
-      WHERE project_id = #{projectId} AND rank = #{rank} AND scientific_name % #{name}
-        AND similarity(scientific_name, #{name}) >= #{threshold}
-      ORDER BY score DESC LIMIT 1
+      SELECT id, project_id, alternative_id, parent_id, status, scientific_name, authorship, rank,
+             uninomial, genus, infrageneric_epithet, specific_epithet, infraspecific_epithet,
+             cultivar_epithet, notho, combination_authorship, combination_ex_authorship,
+             combination_authorship_year, basionym_authorship, basionym_ex_authorship,
+             basionym_authorship_year
+      FROM name_usage
+      WHERE project_id = #{projectId}
+      ORDER BY id
       """)
-  ScoredId findFuzzyCandidate(@Param("projectId") int projectId, @Param("name") String name,
-      @Param("rank") String rank, @Param("threshold") double threshold);
+  @ResultMap("nameUsageResult")
+  List<NameUsage> findNames(@Param("projectId") int projectId);
 
   @Delete("DELETE FROM name_usage WHERE project_id = #{projectId} AND id = #{id}")
   int delete(@Param("projectId") int projectId, @Param("id") int id);

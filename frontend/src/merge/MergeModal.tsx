@@ -15,12 +15,14 @@ import {
   Text,
   Title,
 } from '@mantine/core';
+import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
   applyMerge,
+  discardMerge,
   getLatestMerge,
   getMergeRun,
   startMerge,
@@ -29,7 +31,7 @@ import {
 } from '../api/merge';
 import { listProjects } from '../api/projects';
 import { messageFor } from '../api/client';
-import MergeMappingTables from './MergeMappingTables';
+import MergeMappingTables, { savePendingOverrides, type PendingOverrides } from './MergeMappingTables';
 import { WithHelp } from '../components/HelpLink';
 
 export interface MergeModalProps {
@@ -97,6 +99,8 @@ export default function MergeModal({ opened, onClose, targetId }: MergeModalProp
   const [mode, setMode] = useState<MergeMode>('FILL_GAPS');
   const [transactional, setTransactional] = useState(true);
   const [showMapping, setShowMapping] = useState(false);
+  const [pending, setPending] = useState<PendingOverrides>({});
+  const pendingCount = Object.keys(pending).length;
 
   // Resets local UI state on close so a later reopen starts clean; runId itself is re-seeded from
   // getLatestMerge below (seededLatest guard), not reset here, so a reopen while a run from an
@@ -107,6 +111,7 @@ export default function MergeModal({ opened, onClose, targetId }: MergeModalProp
       setMode('FILL_GAPS');
       setTransactional(true);
       setShowMapping(false);
+      setPending({});
     }
   }, [opened]);
 
@@ -168,7 +173,14 @@ export default function MergeModal({ opened, onClose, targetId }: MergeModalProp
   });
 
   const applyMut = useMutation({
-    mutationFn: () => applyMerge(targetId, runId as number, { mode, transactional }),
+    mutationFn: async () => {
+      if (pendingCount > 0) {
+        await savePendingOverrides(targetId, runId as number, pending);
+        queryClient.invalidateQueries({ queryKey: ['mergeMapping', targetId, runId] });
+        setPending({});
+      }
+      return applyMerge(targetId, runId as number, { mode, transactional });
+    },
     onSuccess: (updated) => {
       // The apply POST (not the polled GET) is what actually flips the run to APPLYING -- seed the
       // poll query's cache with the response so refetchInterval (keyed on query.state.data.status)
@@ -178,7 +190,53 @@ export default function MergeModal({ opened, onClose, targetId }: MergeModalProp
     onError: (e) => notifications.show({ color: 'red', message: messageFor(e, 'Apply failed to start') }),
   });
 
+  const discardMut = useMutation({
+    mutationFn: () => discardMerge(targetId, runId as number),
+    onSuccess: () => {
+      queryClient.setQueryData(['mergeLatest', targetId], null);
+      queryClient.invalidateQueries({ queryKey: ['mergeLatest', targetId] });
+      startNewMerge();
+    },
+    onError: (e) =>
+      notifications.show({ color: 'red', message: messageFor(e, 'The plan could not be discarded') }),
+  });
+
+  function confirmDiscard() {
+    modals.openConfirmModal({
+      title: 'Discard this merge plan?',
+      children: (
+        <Text size="sm">
+          The matches and your corrections to them are dropped. Nothing has been added to this project
+          yet.
+        </Text>
+      ),
+      labels: { confirm: 'Discard plan', cancel: 'Keep it' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => discardMut.mutate(),
+    });
+  }
+
+  function close() {
+    if (pendingCount === 0) {
+      onClose();
+      return;
+    }
+    modals.openConfirmModal({
+      title: 'Close without saving?',
+      children: (
+        <Text size="sm">
+          {pendingCount} {pendingCount === 1 ? 'correction' : 'corrections'} to the mapping{' '}
+          {pendingCount === 1 ? 'is' : 'are'} not saved yet and will be lost.
+        </Text>
+      ),
+      labels: { confirm: 'Close anyway', cancel: 'Keep editing' },
+      confirmProps: { color: 'red' },
+      onConfirm: onClose,
+    });
+  }
+
   function startNewMerge() {
+    setPending({});
     setRunId(null);
     setSourceId(null);
     setMode('FILL_GAPS');
@@ -194,7 +252,7 @@ export default function MergeModal({ opened, onClose, targetId }: MergeModalProp
     : 0;
 
   return (
-    <Modal opened={opened} onClose={onClose} title={
+    <Modal opened={opened} onClose={close} title={
         <WithHelp page="merge" section="merge-another-project" label="Help: merging projects">
           Merge project
         </WithHelp>
@@ -300,7 +358,7 @@ export default function MergeModal({ opened, onClose, targetId }: MergeModalProp
             </Stack>
 
             {showMapping && runId != null && (
-              <MergeMappingTables targetId={targetId} runId={runId} />
+              <MergeMappingTables targetId={targetId} runId={runId} pending={pending} onChange={setPending} />
             )}
 
             {!!metrics.statusDiffers && (
@@ -341,18 +399,27 @@ export default function MergeModal({ opened, onClose, targetId }: MergeModalProp
               )}
               {!fullImport && largePlan && (
                 <Text size="xs" c="dimmed">
-                  large plan: applying without a single transaction (batch-committed, re-runnable)
+                  large plan: saved in batches. If it fails halfway, merge again to add the rest.
                 </Text>
               )}
             </Stack>
 
-            <Group justify="flex-end">
-              <Button variant="default" onClick={onClose}>
-                Close
+            <Group justify="space-between">
+              <Button variant="subtle" color="red" onClick={confirmDiscard} loading={discardMut.isPending}>
+                Discard plan
               </Button>
-              <Button onClick={() => applyMut.mutate()} loading={applyMut.isPending}>
-                Apply merge
-              </Button>
+              <Group>
+                <Button variant="default" onClick={close}>
+                  Close
+                </Button>
+                <Button
+                  onClick={() => applyMut.mutate()}
+                  loading={applyMut.isPending}
+                  disabled={discardMut.isPending}
+                >
+                  {pendingCount > 0 ? 'Save corrections and apply' : 'Apply merge'}
+                </Button>
+              </Group>
             </Group>
           </Stack>
         )}

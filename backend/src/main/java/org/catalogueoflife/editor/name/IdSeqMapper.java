@@ -27,4 +27,13 @@ public interface IdSeqMapper {
       RETURNING next_id
       """)
   int allocate(@Param("projectId") int projectId, @Param("entity") String entity);
+
+  // Allocates `count` consecutive ids and returns the last. Bulk jobs use IdBlocks.
+  @Select("""
+      INSERT INTO id_seq (project_id, entity, next_id) VALUES (#{projectId}, #{entity}, #{count})
+      ON CONFLICT (project_id, entity) DO UPDATE SET next_id = id_seq.next_id + #{count}
+      RETURNING next_id
+      """)
+  int allocateBlock(@Param("projectId") int projectId, @Param("entity") String entity,
+      @Param("count") int count);
 }

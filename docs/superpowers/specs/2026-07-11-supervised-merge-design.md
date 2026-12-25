@@ -39,11 +39,13 @@ A single shared pipeline runs per entity type: for each SOURCE record, find TARG
 Two peer entity types run through it; a re-run against the same target is deterministic.
 
 ### Name-usages
-Canonical key = GBIF name-parser `canonicalComplete` (author-stripped canonical) + `rank`.
+Canonical key = GBIF name-parser `canonicalComplete` (author-stripped canonical) + `rank`. A subgenus
+within a species name is left out of it: *Aedes (Stegomyia) aegypti* is *Aedes aegypti*.
 - **MATCHED** (auto) — canonical key equal **and** authorship compatible (normalized-equal, or one side blank).
 - **POSSIBLE_HOMONYM** — canonical key equal but **conflicting** authorship (a real homonym is a *different*
   name) → review.
-- **POSSIBLE_FUZZY** — pg_trgm `similarity(scientific_name)` above a threshold → review.
+- **POSSIBLE_FUZZY** — trigram similarity of `scientific_name` above a threshold → review. Scored like
+  pg_trgm, but in memory (`TrigramIndex`), as one query per name took 150 ms in a project of 1M names.
 - **NEW** — no candidate.
 A misapplied name is a different usage of the name, so it only matches another misapplied name; next to
 an accepted name or synonym of the same spelling it is a POSSIBLE_HOMONYM.
@@ -117,6 +119,8 @@ Order (mirrors import's references-before-names):
      fill = add missing (dedup by content), overwrite = replace that name's set of each present type,
      new-only = skip. Child `referenceID` remaps through `refIdMap`; child `taxonID`/`nameID` through the
      name id-remap.
+   - **Two source records matched to one target record** (2026-12-25) — the first counts, the others only
+     fill gaps in any mode, and get an issue with "overwrite".
 3. **Validate** — revalidate the target project after apply (best-effort, post-commit), like import.
 
 **Transaction is configurable — the large-dataset safety valve.** By default the apply runs in **one
@@ -127,7 +131,11 @@ A **non-transactional** apply commits in batches (per entity type, then per N re
 leaves a partial but *valid* target (matched records keep their ids; the new records applied so far are added),
 records the failure point in `merge_run.issues`, and is **resumable by recomputing the plan and re-applying**:
 the matcher is deterministic, so already-applied new records now MATCH and are reconciled instead of
-duplicated — it converges without dupes. The **fast full-import path (all-NEW / empty target) is
+duplicated — it converges without dupes. For that (2026-12-25) every batch is complete in itself: names go
+from the root down, each saved with its parent, accepted names and records, and only genus links and name
+relations follow at the end. Among several equal target names the matcher prefers the one that carries the
+source record's `src:` identifier, so a copy made earlier is found again. Ids are reserved per batch in
+their own short transaction, so that others can add names meanwhile. The **fast full-import path (all-NEW / empty target) is
 non-transactional by default** — it is purely additive, so a partial apply is safe and simply re-runnable.
 Per-record non-fatal problems → `merge_run.issues`.
 
@@ -141,6 +149,8 @@ Per-record non-fatal problems → `merge_run.issues`.
   - `POST /api/projects/{targetId}/merge?source={sourceId}` → 202 (computes the plan, async).
   - `GET /api/projects/{targetId}/merge/{runId}` → plan summary + metrics.
   - `GET …/merge/{runId}/mapping?entity=name|reference&category=…&page=…` → paged full mapping for review.
+    Returns `{items, total}`.
+  - `DELETE …/merge/{runId}` → drops a PLANNED run.
   - `PUT …/merge/{runId}/overrides` → save overrides (rejected before status PLANNED / after APPLYING).
   - `POST …/merge/{runId}/apply` (body `{mode, transactional}`) → applies (async), APPLYING→DONE.
     `transactional` defaults true but is forced/recommended false for the full-import path and large plans.

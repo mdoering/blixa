@@ -1,5 +1,6 @@
 package org.catalogueoflife.editor.merge;
 
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Options;
@@ -88,6 +89,10 @@ public interface MergeRunMapper {
   @Update("UPDATE merge_run SET status = 'FAILED', error = #{error}, finished_at = now() "
       + "WHERE id = #{runId} AND status <> 'DONE'")
   int fail(@Param("runId") long runId, @Param("error") String error);
+
+  // The guard on the status keeps a plan that is being applied, or was, in the run history.
+  @Delete("DELETE FROM merge_run WHERE id = #{runId} AND status = 'PLANNED'")
+  int deletePlanned(@Param("runId") long runId);
 
   @Select("SELECT * FROM merge_run WHERE id = #{runId}")
   MergeRun findById(@Param("runId") long runId);

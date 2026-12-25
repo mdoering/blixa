@@ -2,8 +2,8 @@ import { Badge, Button, Chip, Group, Modal, Stack, Tabs, Text, TextInput } from 
 import { useDebouncedValue } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { MantineReactTable, useMantineReactTable, type MRT_ColumnDef } from 'mantine-react-table';
-import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getMergeMapping,
   putMergeOverrides,
@@ -19,16 +19,12 @@ import { statusMeta } from '../names/statusMeta';
 export interface MergeMappingTablesProps {
   targetId: number;
   runId: number;
+  // Corrections not saved yet, kept by the dialog so that hiding the mapping doesn't drop them.
+  pending: PendingOverrides;
+  onChange: Dispatch<SetStateAction<PendingOverrides>>;
 }
 
 type Entity = 'name' | 'reference';
-
-// Backend page cap (MergeController#mapping's `size` @RequestParam, clamped server-side to 200).
-// getMapping has no `total` count to drive mantine-react-table's server-side rowCount, so each
-// category filter is fetched once (up to this cap) and paginated/sorted client-side in the table
-// below. A single category with more than 200 candidates only shows the first page -- acceptable
-// for a curator review table, not a bulk export.
-const PAGE_SIZE = 200;
 
 const NAME_CATEGORIES: MergeCategory[] = [
   'MATCHED',
@@ -58,11 +54,22 @@ const CATEGORY_COLORS: Record<MergeCategory, string> = {
 const CONFIRMABLE: MergeCategory[] = ['POSSIBLE_HOMONYM', 'POSSIBLE_FUZZY', 'POSSIBLE'];
 
 // A curator's queued-but-not-yet-saved override, extended with the re-pointed target's display
-// label and status (client-only -- stripped before the PUT, see save() below) so the row can preview
+// label and status (client-only -- stripped before the PUT) so the row can preview
 // the queued change without waiting for a save + refetch round-trip.
 interface PendingOverride extends MergeOverride {
   targetLabel?: string | null;
   targetStatus?: string | null;
+}
+
+// By overrideKey.
+export type PendingOverrides = Record<string, PendingOverride>;
+
+export function savePendingOverrides(targetId: number, runId: number, pending: PendingOverrides) {
+  return putMergeOverrides(
+    targetId,
+    runId,
+    Object.values(pending).map(({ targetLabel: _label, targetStatus: _status, ...o }) => o),
+  );
 }
 
 // The chips above the table: everything, one category, or the matched names whose status is not the
@@ -92,16 +99,16 @@ function overrideKey(entity: Entity, sourceId: string): string {
   return `${entity}:${sourceId}`;
 }
 
-// The per-row correction surface for one PLANNED run's mapping (Task 10): two peer tabs (Names,
-// References), each a mantine-react-table fed by getMergeMapping, filterable by category chip.
-// Confirm/Reject/Re-point queue local PendingOverride entries (shared across both tabs, since one
-// putMergeOverrides PUT can carry both entities' corrections); "Save overrides" flushes the batch,
-// invalidates the mapping queries (rows changed) and seeds the ['mergeRun', targetId, runId] query
-// MergeModal polls with the PUT response's already-recomputed metrics, so the Impact metrics
-// reflect the correction without a manual reopen or an extra GET.
-export default function MergeMappingTables({ targetId, runId }: MergeMappingTablesProps) {
+// The review of a PLANNED run's mapping: names and references, a page at a time, each row with buttons
+// to correct its match. Corrections are collected over both tabs. "Save overrides" sends them, and the
+// answer brings the new numbers for the dialog.
+export default function MergeMappingTables({
+  targetId,
+  runId,
+  pending,
+  onChange: setPending,
+}: MergeMappingTablesProps) {
   const queryClient = useQueryClient();
-  const [pending, setPending] = useState<Record<string, PendingOverride>>({});
   const pendingCount = Object.keys(pending).length;
 
   function addOverride(o: PendingOverride) {
@@ -116,23 +123,10 @@ export default function MergeMappingTables({ targetId, runId }: MergeMappingTabl
   }
 
   const saveMut = useMutation({
-    mutationFn: () =>
-      putMergeOverrides(
-        targetId,
-        runId,
-        // targetLabel/targetStatus are a display-only convenience for the pending-row preview -- not
-        // part of the wire MergeOverride shape, so they're stripped before the PUT.
-        Object.values(pending).map(
-          ({ targetLabel: _targetLabel, targetStatus: _targetStatus, ...o }) => o,
-        ),
-      ),
+    mutationFn: () => savePendingOverrides(targetId, runId, pending),
     onSuccess: (updatedRun) => {
       setPending({});
       queryClient.invalidateQueries({ queryKey: ['mergeMapping', targetId, runId] });
-      // The PUT response already carries the recomputed metrics -- seed the poll query's cache with
-      // it directly (same pattern as MergeModal's applyMut.onSuccess) instead of invalidating and
-      // triggering an extra GET for a run that isn't RUNNING/APPLYING (so refetchInterval won't get
-      // it for free either).
       queryClient.setQueryData(['mergeRun', targetId, runId], updatedRun);
       notifications.show({ color: 'green', message: 'Overrides saved' });
     },
@@ -203,7 +197,7 @@ interface MappingTableProps {
   targetId: number;
   runId: number;
   categories: MergeCategory[];
-  pending: Record<string, PendingOverride>;
+  pending: PendingOverrides;
   onAddOverride: (o: PendingOverride) => void;
   onRemoveOverride: (entity: Entity, sourceId: string) => void;
 }
@@ -219,19 +213,21 @@ function MappingTable({
 }: MappingTableProps) {
   const [filter, setFilter] = useState<Filter>('ALL');
   const [pickerFor, setPickerFor] = useState<MappingRow | null>(null);
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 });
 
-  const { data, isLoading, isFetching } = useQuery({
-    queryKey: ['mergeMapping', targetId, runId, entity, filter],
+  const { data, isLoading, isFetching, isError, error } = useQuery({
+    queryKey: ['mergeMapping', targetId, runId, entity, filter, pagination],
     queryFn: () =>
       getMergeMapping(
         targetId,
         runId,
         entity,
         filter === 'ALL' || filter === 'STATUS_DIFFERS' ? undefined : filter,
-        0,
-        PAGE_SIZE,
+        pagination.pageIndex,
+        pagination.pageSize,
         filter === 'STATUS_DIFFERS',
       ),
+    placeholderData: keepPreviousData,
   });
 
   const columns = useMemo<MRT_ColumnDef<MappingRow>[]>(
@@ -358,19 +354,30 @@ function MappingTable({
 
   const table = useMantineReactTable({
     columns,
-    data: data ?? [],
+    data: data?.items ?? [],
     getRowId: (row) => row.sourceId,
+    manualPagination: true,
+    rowCount: data?.total ?? 0,
+    onPaginationChange: setPagination,
+    mantinePaginationProps: { rowsPerPageOptions: ['25', '50', '100', '200'] },
+    enableSorting: false,
     enableColumnActions: false,
     enableColumnFilters: false,
     enableTopToolbar: false,
-    state: { isLoading, showProgressBars: isFetching },
+    mantineToolbarAlertBannerProps: isError
+      ? { color: 'red', children: messageFor(error, 'Failed to load the mapping') }
+      : undefined,
+    state: { isLoading, showProgressBars: isFetching, showAlertBanner: isError, pagination },
   });
 
   return (
     <Stack gap="xs">
       <Chip.Group
         value={filter}
-        onChange={(v) => setFilter(v as Filter)}
+        onChange={(v) => {
+          setFilter(v as Filter);
+          setPagination((p) => ({ ...p, pageIndex: 0 }));
+        }}
       >
         <Group gap={6}>
           <Chip value="ALL" size="xs">

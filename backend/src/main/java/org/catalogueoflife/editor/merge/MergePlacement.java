@@ -24,16 +24,24 @@ import org.catalogueoflife.editor.name.SynonymAcceptedMapper;
 // One instance serves one apply run.
 final class MergePlacement {
 
+  // What placing needs to know of a target name.
+  record Node(int id, Integer parentId, Status status, String name) {
+
+    static Node of(NameUsage u) {
+      return new Node(u.getId(), u.getParentId(), u.getStatus(), u.getScientificName());
+    }
+  }
+
   private final int targetId;
   private final NameUsageMapper usages;
   private final SynonymAcceptedMapper synonymAccepted;
   private final Map<Integer, NameUsage> source;
-  private final Map<String, Integer> usageIdMap;
-  private final Map<Integer, NameUsage> target = new HashMap<>();
+  private final Map<Integer, Integer> usageIdMap;
+  private final Map<Integer, Node> target = new HashMap<>();
 
   // `usageIdMap` (source id -> target id) is the run's own map, still being filled at this point.
   MergePlacement(int targetId, NameUsageMapper usages, SynonymAcceptedMapper synonymAccepted,
-      List<NameUsage> sourceUsages, Map<String, Integer> usageIdMap) {
+      List<NameUsage> sourceUsages, Map<Integer, Integer> usageIdMap) {
     this.targetId = targetId;
     this.usages = usages;
     this.synonymAccepted = synonymAccepted;
@@ -41,24 +49,24 @@ final class MergePlacement {
     this.usageIdMap = usageIdMap;
   }
 
-  // Registers a usage this run inserted, which saves reading it back.
-  void added(NameUsage u) {
-    target.put(u.getId(), u);
+  // Tells about a target name the run has read or added, which saves reading it here.
+  void know(NameUsage u) {
+    target.put(u.getId(), Node.of(u));
   }
 
   // The target usage a source usage was matched to or inserted as, or null if it was skipped.
-  NameUsage counterpart(Integer sourceId) {
-    Integer id = sourceId == null ? null : usageIdMap.get(String.valueOf(sourceId));
+  Node counterpart(Integer sourceId) {
+    Integer id = sourceId == null ? null : usageIdMap.get(sourceId);
     return id == null ? null : target(id);
   }
 
   // The target parent for a new taxon: the taxon its source parent stands for or, failing that, the
   // one of the nearest source ancestor that has any. Null if there is none.
-  NameUsage parentFor(NameUsage src) {
+  Node parentFor(NameUsage src) {
     Set<Integer> seen = new HashSet<>();
     Integer ancestor = src.getParentId();
     while (ancestor != null && seen.add(ancestor)) {
-      NameUsage parent = taxonFor(ancestor, src.getStatus());
+      Node parent = taxonFor(ancestor, src.getStatus());
       if (parent != null) {
         return parent;
       }
@@ -70,11 +78,11 @@ final class MergePlacement {
 
   // The target taxon that the source usage `sourceId` stands for as the parent or accepted name of a
   // usage with status `child`, or null if it stands for none.
-  NameUsage taxonFor(Integer sourceId, Status child) {
+  Node taxonFor(Integer sourceId, Status child) {
     Set<Integer> seen = new HashSet<>();
-    NameUsage u = counterpart(sourceId);
-    while (u != null && seen.add(u.getId())) {
-      switch (u.getStatus()) {
+    Node u = counterpart(sourceId);
+    while (u != null && seen.add(u.id())) {
+      switch (u.status()) {
         case ACCEPTED -> {
           return u;
         }
@@ -82,10 +90,10 @@ final class MergePlacement {
           if (child != Status.ACCEPTED) {
             return u;
           }
-          u = u.getParentId() == null ? null : target(u.getParentId());
+          u = u.parentId() == null ? null : target(u.parentId());
         }
         case SYNONYM -> {
-          List<Integer> accepted = synonymAccepted.findAcceptedFor(targetId, u.getId());
+          List<Integer> accepted = synonymAccepted.findAcceptedFor(targetId, u.id());
           u = accepted.size() == 1 ? target(accepted.get(0)) : null;
         }
         case MISAPPLIED -> {
@@ -100,9 +108,9 @@ final class MergePlacement {
   String reason(Integer sourceId) {
     NameUsage src = source.get(sourceId);
     String name = src == null ? "usage " + sourceId : src.getScientificName();
-    NameUsage tgt = counterpart(sourceId);
+    Node tgt = counterpart(sourceId);
     return tgt == null ? name + " was not merged"
-        : name + " is " + describe(tgt.getStatus()) + " in the target";
+        : name + " is " + describe(tgt.status()) + " in the target";
   }
 
   static String describe(Status s) {
@@ -114,7 +122,10 @@ final class MergePlacement {
     };
   }
 
-  private NameUsage target(int id) {
-    return target.computeIfAbsent(id, i -> usages.findByIdInProject(targetId, i));
+  private Node target(int id) {
+    return target.computeIfAbsent(id, i -> {
+      NameUsage u = usages.findByIdInProject(targetId, i);
+      return u == null ? null : Node.of(u);
+    });
   }
 }

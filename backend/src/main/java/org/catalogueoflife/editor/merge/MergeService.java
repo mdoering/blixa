@@ -1,14 +1,17 @@
 package org.catalogueoflife.editor.merge;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.catalogueoflife.editor.merge.dto.Candidate;
 import org.catalogueoflife.editor.merge.dto.Category;
+import org.catalogueoflife.editor.merge.dto.MappingPage;
 import org.catalogueoflife.editor.merge.dto.MappingRow;
 import org.catalogueoflife.editor.merge.dto.MergeOverride;
 import org.catalogueoflife.editor.merge.dto.MergePlan;
@@ -149,10 +152,10 @@ public class MergeService {
       MergeMetrics metrics = buildMetrics(sourceId, targetId, refs, names);
       MergePlan plan = new MergePlan(refs, names);
       runs.setPlanned(runId, json.writeValueAsString(plan), json.writeValueAsString(metrics));
-    } catch (Exception e) {
+    } catch (Exception | Error e) {
       log.warn("merge compute-plan run {} failed (source {}, target {}): {}",
           runId, sourceId, targetId, e.getMessage(), e);
-      runs.fail(runId, e.getMessage());
+      runs.fail(runId, e.getMessage() == null ? e.toString() : e.getMessage());
     }
   }
 
@@ -244,16 +247,9 @@ public class MergeService {
     return run == null ? null : MergeRunResponse.of(run, json);
   }
 
-  // The paged, display-enriched mapping-review read (GET .../{runId}/mapping): parses the run's
-  // stored plan JSONB, picks the `names` or `references` half, filters by category (when given),
-  // pages the filtered slice in memory -- the plan is one JSONB blob for the whole run, there is no
-  // per-candidate table to page via SQL -- and enriches each row with source/target display labels
-  // by looking up the source (and, for a matched/possible row, target) project's full name-usage or
-  // reference list ONCE per call (id -> record maps), so the review table needs no extra fetch of
-  // its own. Returns an empty list (not 404/400) for a run that hasn't reached PLANNED yet (plan is
-  // still null) -- the caller is expected to poll get()/latest() for status and only request the
-  // mapping once PLANNED. `statusDiffers` keeps only the matched names with a different status in the
-  // two projects (always none for references, which have no status).
+  // One page of the plan for the review table, with the labels of its records. `category` filters it,
+  // `statusDiffers` keeps only matched names with a different status in the two projects (none for
+  // references, which have no status). Empty until the run is PLANNED.
   //
   // Fix 2 (final-review, source-data leak): owner/editor on the TARGET, same tier as start()/
   // applyOverrides()/apply() -- NOT the "any member may read" tier get()/latest() use. Every row
@@ -262,7 +258,7 @@ public class MergeService {
   // otherwise be able to enumerate the source project's contents merely by polling this endpoint.
   // The entire merge WRITE workflow (start/overrides/apply) is already owner/editor-gated and the
   // frontend's Merge action is owner/editor-only, so no legitimate viewer ever needs this read.
-  public List<MappingRow> getMapping(int userId, int targetId, long runId, String entity,
+  public MappingPage getMapping(int userId, int targetId, long runId, String entity,
       String category, boolean statusDiffers, int page, int size) {
     requireOwnerOrEditor(projectService.requireRole(userId, targetId));
     // Validated up front, before the not-ready early return below, so a bad `entity` always 400s
@@ -275,7 +271,7 @@ public class MergeService {
     }
     MergeRun run = requireRunInTarget(targetId, runId);
     if (run.getPlan() == null || run.getPlan().isBlank()) {
-      return List.of();
+      return new MappingPage(List.of(), 0);
     }
     Category cat = parseCategory(category);
 
@@ -285,43 +281,56 @@ public class MergeService {
     int sourceId = run.getSourceProjectId().intValue();
     if (statusDiffers) {
       if (!isName) {
-        return List.of();
+        return new MappingPage(List.of(), 0);
       }
       Map<String, Status> sourceStatus = statuses(sourceId);
       Map<String, Status> targetStatus = statuses(targetId);
       filtered = filtered.stream().filter(c -> statusDiffers(c, sourceStatus, targetStatus)).toList();
     }
 
-    // Paging math done in `long` and clamped so a page past the end returns empty (not a
-    // subList IndexOutOfBoundsException -> uncaught 500), `size` is capped at 200 and floored at
-    // 1, and `page * size` can't overflow/go negative the way an unbounded `int` multiplication
-    // could for a large page number.
-    int p = Math.max(page, 0);
     int sz = Math.min(Math.max(size, 1), 200);
-    long fromL = (long) p * sz;
-    if (fromL >= filtered.size()) {
-      return List.of();
-    }
-    int from = (int) fromL;
-    int to = (int) Math.min(fromL + sz, filtered.size());
-    List<Candidate> pageSlice = filtered.subList(from, to);
+    long from = Math.min((long) Math.max(page, 0) * sz, filtered.size());
+    List<Candidate> slice = filtered.subList((int) from, (int) Math.min(from + sz, filtered.size()));
 
+    List<Integer> sourceIds = slice.stream().map(c -> id(c.sourceId())).filter(Objects::nonNull).toList();
+    List<Integer> targetIds = slice.stream().map(c -> id(c.targetId())).filter(Objects::nonNull).toList();
+    List<MappingRow> rows;
     if (isName) {
-      Map<String, NameUsage> bySource = byId(usages.findAllByProject(sourceId), u -> String.valueOf(u.getId()));
-      Map<String, NameUsage> byTarget = byId(usages.findAllByProject(targetId), u -> String.valueOf(u.getId()));
-      return pageSlice.stream()
-          .map(c -> new MappingRow(c.sourceId(), c.category(), c.targetId(), c.score(),
-              nameLabel(bySource.get(c.sourceId())), nameLabel(byTarget.get(c.targetId())),
-              status(bySource.get(c.sourceId())), status(byTarget.get(c.targetId()))))
-          .toList();
+      Map<Integer, NameUsage> bySource = byId(usages.findByIds(sourceId, sourceIds), NameUsage::getId);
+      Map<Integer, NameUsage> byTarget = byId(usages.findByIds(targetId, targetIds), NameUsage::getId);
+      rows = slice.stream().map(c -> {
+        NameUsage source = bySource.get(id(c.sourceId()));
+        NameUsage target = byTarget.get(id(c.targetId()));
+        return new MappingRow(c.sourceId(), c.category(), c.targetId(), c.score(), nameLabel(source),
+            nameLabel(target), status(source), status(target));
+      }).toList();
+    } else {
+      Map<Integer, Reference> bySource = byId(references.findByIds(sourceId, sourceIds), Reference::getId);
+      Map<Integer, Reference> byTarget = byId(references.findByIds(targetId, targetIds), Reference::getId);
+      rows = slice.stream().map(c -> new MappingRow(c.sourceId(), c.category(), c.targetId(), c.score(),
+          referenceLabel(bySource.get(id(c.sourceId()))), referenceLabel(byTarget.get(id(c.targetId()))),
+          null, null)).toList();
     }
-    Map<String, Reference> bySource = byId(references.findAllByProject(sourceId), r -> String.valueOf(r.getId()));
-    Map<String, Reference> byTarget = byId(references.findAllByProject(targetId), r -> String.valueOf(r.getId()));
-    return pageSlice.stream()
-        .map(c -> new MappingRow(c.sourceId(), c.category(), c.targetId(), c.score(),
-            referenceLabel(bySource.get(c.sourceId())), referenceLabel(byTarget.get(c.targetId())),
-            null, null))
-        .toList();
+    return new MappingPage(rows, filtered.size());
+  }
+
+  // Null for the missing target of a NEW candidate, or for an id that isn't one.
+  private static Integer id(String id) {
+    try {
+      return id == null ? null : Integer.valueOf(id.trim());
+    } catch (NumberFormatException e) {
+      return null;
+    }
+  }
+
+  // Drops a plan that was never applied. Nothing has been written to the project yet, so nothing is lost
+  // but the review.
+  public void discard(int userId, int targetId, long runId) {
+    requireOwnerOrEditor(projectService.requireRole(userId, targetId));
+    requireRunInTarget(targetId, runId);
+    if (runs.deletePlanned(runId) == 0) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "only a merge that was not applied yet can be discarded");
+    }
   }
 
   // The curator's overrides on a computed-but-not-yet-applied plan (PUT .../{runId}/overrides,
@@ -352,16 +361,19 @@ public class MergeService {
     List<Candidate> names = new ArrayList<>(plan.names());
     List<Candidate> refs = new ArrayList<>(plan.references());
 
-    // Lazily built, at most once each, and only if an override actually needs it -- a batch of
-    // NEW-only (reject) overrides never touches the target project at all.
-    Set<String> targetNameIds = null;
-    Set<String> targetRefIds = null;
+    Map<String, Integer> nameIndex = indexBySource(names);
+    Map<String, Integer> refIndex = indexBySource(refs);
+    List<Integer> picked = overrides.stream().map(o -> id(o.targetId())).filter(Objects::nonNull).toList();
+    Set<Integer> targetNameIds = usages.findByIds(targetId, picked).stream().map(NameUsage::getId)
+        .collect(Collectors.toSet());
+    Set<Integer> targetRefIds = references.findByIds(targetId, picked).stream().map(Reference::getId)
+        .collect(Collectors.toSet());
 
     for (MergeOverride o : overrides) {
       boolean isName = isNameEntity(o.entity());
       List<Candidate> list = isName ? names : refs;
-      int idx = indexOfSource(list, o.sourceId());
-      if (idx < 0) {
+      Integer idx = (isName ? nameIndex : refIndex).get(o.sourceId());
+      if (idx == null) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
             "no " + o.entity() + " candidate with sourceId " + o.sourceId() + " in the plan");
       }
@@ -383,12 +395,7 @@ public class MergeService {
           throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
               "targetId is required for a MATCHED override (sourceId " + o.sourceId() + ")");
         }
-        Set<String> existing = isName
-            ? (targetNameIds != null ? targetNameIds
-                : (targetNameIds = idSet(usages.findAllByProject(targetId), u -> String.valueOf(u.getId()))))
-            : (targetRefIds != null ? targetRefIds
-                : (targetRefIds = idSet(references.findAllByProject(targetId), r -> String.valueOf(r.getId()))));
-        if (!existing.contains(o.targetId())) {
+        if (!(isName ? targetNameIds : targetRefIds).contains(id(o.targetId()))) {
           throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
               "targetId " + o.targetId() + " does not exist in the target project (" + o.entity() + ")");
         }
@@ -426,17 +433,12 @@ public class MergeService {
     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "entity must be 'name' or 'reference': " + entity);
   }
 
-  private static int indexOfSource(List<Candidate> list, String sourceId) {
+  private static Map<String, Integer> indexBySource(List<Candidate> list) {
+    Map<String, Integer> index = new HashMap<>();
     for (int i = 0; i < list.size(); i++) {
-      if (list.get(i).sourceId().equals(sourceId)) {
-        return i;
-      }
+      index.putIfAbsent(list.get(i).sourceId(), i);
     }
-    return -1;
-  }
-
-  private static <T> Set<String> idSet(List<T> rows, Function<T, String> idOf) {
-    return rows.stream().map(idOf).collect(Collectors.toSet());
+    return index;
   }
 
   private static void requirePlanned(MergeRun run) {
@@ -465,10 +467,8 @@ public class MergeService {
     }
   }
 
-  private static <T> Map<String, T> byId(List<T> rows, Function<T, String> idOf) {
-    // first-wins on a (shouldn't-happen) duplicate id rather than throwing -- a display label is
-    // best-effort, never the source of truth for the merge itself.
-    return rows.stream().collect(Collectors.toMap(idOf, r -> r, (a, b) -> a));
+  private static <T> Map<Integer, T> byId(List<T> rows, Function<T, Integer> idOf) {
+    return rows.stream().collect(Collectors.toMap(idOf, Function.identity()));
   }
 
   // "<scientificName> <authorship> (<rank>)", per the plan doc's mapping-review shape -- null for

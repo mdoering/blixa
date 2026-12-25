@@ -9,7 +9,6 @@ import org.catalogueoflife.editor.merge.dto.Candidate;
 import org.catalogueoflife.editor.merge.dto.Category;
 import org.catalogueoflife.editor.name.Reference;
 import org.catalogueoflife.editor.name.ReferenceMapper;
-import org.catalogueoflife.editor.name.dto.ScoredId;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -24,9 +23,8 @@ import org.springframework.stereotype.Service;
 //   2. Citation match: only tried when the source has no DOI (or its DOI didn't hit) --
 //      normCitation(r) looked up in a byCitation map of every target reference's normCitation
 //      (first-wins). An exact normalized-citation string is also full confidence.
-//   3. Trigram fuzzy fallback: only when neither the DOI nor the citation exact-matched --
-//      ReferenceMapper.findFuzzyCitation's pg_trgm `%`/similarity() query against
-//      target.citation, gated by coldp.merge.citation-similarity (default 0.9). Unlike
+//   3. Fuzzy fallback: only when neither the DOI nor the citation exact-matched -- the most similar
+//      citation (see TrigramIndex), gated by coldp.merge.citation-similarity (default 0.9). Unlike
 //      NameMatcher's POSSIBLE_FUZZY, a fuzzy citation hit here is reported as plain POSSIBLE (see
 //      Category's javadoc) -- there is no author-compatibility axis for references the way there
 //      is for names, so "fuzzy" is the only kind of ambiguity a reference candidate can have.
@@ -56,42 +54,43 @@ public class ReferenceMatcher {
    *   <li>{@link Category#MATCHED} -- the source's {@link #normDoi} is non-null and equals a
    *       target reference's normDoi, OR (no DOI hit) the source's {@link #normCitation} is
    *       non-null and equals a target reference's normCitation. {@code score} is {@code 1.0}.
-   *   <li>{@link Category#POSSIBLE} -- no DOI/citation exact match, but {@link
-   *       ReferenceMapper#findFuzzyCitation} finds a target whose citation clears the configured
-   *       trigram-similarity threshold. {@code targetId}/{@code score} come from that candidate.
+   *   <li>{@link Category#POSSIBLE} -- no DOI/citation exact match, but a target
+   *       whose citation clears the configured similarity threshold. {@code targetId}/{@code score} come from that candidate.
    *   <li>{@link Category#NEW} -- no DOI, citation, or fuzzy candidate at all. {@code targetId}
    *       and {@code score} are both {@code null}.
    * </ul>
    */
   public List<Candidate> match(int sourceProjectId, int targetProjectId) {
     List<Reference> targets = references.findAllByProject(targetProjectId);
-    Map<String, Reference> byDoi = new HashMap<>();
-    Map<String, Reference> byCitation = new HashMap<>();
+    Map<String, List<Reference>> byDoi = new HashMap<>();
+    Map<String, List<Reference>> byCitation = new HashMap<>();
+    TrigramIndex similar = new TrigramIndex();
     for (Reference t : targets) {
       String doi = normDoi(t.getDoi());
       if (doi != null) {
-        byDoi.putIfAbsent(doi, t);
+        byDoi.computeIfAbsent(doi, d -> new ArrayList<>(1)).add(t);
       }
       String citation = normCitation(t.getCitation());
       if (citation != null) {
-        byCitation.putIfAbsent(citation, t);
+        byCitation.computeIfAbsent(citation, c -> new ArrayList<>(1)).add(t);
+        similar.add(t.getId(), t.getCitation(), "");
       }
     }
 
     List<Candidate> result = new ArrayList<>();
     for (Reference src : references.findAllByProject(sourceProjectId)) {
-      result.add(matchOne(src, byDoi, byCitation, targetProjectId));
+      result.add(matchOne(src, byDoi, byCitation, similar));
     }
     return result;
   }
 
-  private Candidate matchOne(Reference src, Map<String, Reference> byDoi,
-      Map<String, Reference> byCitation, int targetProjectId) {
+  private Candidate matchOne(Reference src, Map<String, List<Reference>> byDoi,
+      Map<String, List<Reference>> byCitation, TrigramIndex similar) {
     String sourceId = String.valueOf(src.getId());
 
     String doi = normDoi(src.getDoi());
     if (doi != null) {
-      Reference hit = byDoi.get(doi);
+      Reference hit = pick(src, byDoi.get(doi));
       if (hit != null) {
         return new Candidate(sourceId, Category.MATCHED, String.valueOf(hit.getId()), 1.0);
       }
@@ -99,21 +98,26 @@ public class ReferenceMatcher {
 
     String citation = normCitation(src.getCitation());
     if (citation != null) {
-      Reference hit = byCitation.get(citation);
+      Reference hit = pick(src, byCitation.get(citation));
       if (hit != null) {
         return new Candidate(sourceId, Category.MATCHED, String.valueOf(hit.getId()), 1.0);
       }
     }
 
-    // Guard: a null/blank source citation must never reach `%` in findFuzzyCitation.
     if (citation != null) {
-      ScoredId fuzzy = references.findFuzzyCitation(targetProjectId, src.getCitation(), threshold);
+      TrigramIndex.Hit fuzzy = similar.best(src.getCitation(), "", threshold);
       if (fuzzy != null) {
         return new Candidate(sourceId, Category.POSSIBLE, String.valueOf(fuzzy.id()), fuzzy.score());
       }
     }
 
     return new Candidate(sourceId, Category.NEW, null, null);
+  }
+
+  // The copy an earlier merge made of this very reference, else the one with the lowest id.
+  private static Reference pick(Reference src, List<Reference> hits) {
+    return hits == null ? null : hits.stream()
+        .filter(h -> NameMatcher.copyOf(src.getId(), h.getAlternativeId())).findFirst().orElse(hits.get(0));
   }
 
   static String normDoi(String doi) {

@@ -3,7 +3,13 @@ import userEvent from '@testing-library/user-event';
 import { expect, test } from 'vitest';
 import { renderWithProviders } from '../test/utils';
 import { server, http, HttpResponse } from '../test/server';
-import MergeMappingTables from './MergeMappingTables';
+import MergeMappingTables, { type PendingOverrides } from './MergeMappingTables';
+import { useState } from 'react';
+
+function Tables() {
+  const [pending, setPending] = useState<PendingOverrides>({});
+  return <MergeMappingTables targetId={5} runId={100} pending={pending} onChange={setPending} />;
+}
 
 // Three name candidates spanning MATCHED/POSSIBLE_FUZZY/NEW, and two reference candidates
 // spanning MATCHED/NEW -- enough to exercise every category-dependent action (Confirm/Reject/
@@ -63,13 +69,13 @@ function mappingHandler() {
     const category = url.searchParams.get('category');
     const rows = entity === 'name' ? nameRows : refRows;
     const filtered = category ? rows.filter((r) => r.category === category) : rows;
-    return HttpResponse.json(filtered);
+    return HttpResponse.json({ items: filtered, total: filtered.length });
   });
 }
 
 test('both tabs render categorized rows from getMergeMapping, and the References tab shows reference rows', async () => {
   server.use(mappingHandler());
-  renderWithProviders(<MergeMappingTables targetId={5} runId={100} />);
+  renderWithProviders(<Tables />);
 
   // Names tab is active by default.
   expect(await screen.findByText('Aus bus Linnaeus, 1758 (species)')).toBeInTheDocument();
@@ -84,7 +90,7 @@ test('both tabs render categorized rows from getMergeMapping, and the References
 
 test('selecting a category chip refetches the Names tab with that category', async () => {
   server.use(mappingHandler());
-  renderWithProviders(<MergeMappingTables targetId={5} runId={100} />);
+  renderWithProviders(<Tables />);
 
   expect(await screen.findByText('Eus fus (species)')).toBeInTheDocument();
 
@@ -102,12 +108,13 @@ test('names show the status of both sides, and a chip filters to those that diff
   ];
   server.use(
     http.get('/api/projects/5/merge/100/mapping', ({ request }) =>
-      HttpResponse.json(
-        new URL(request.url).searchParams.get('statusDiffers') === 'true' ? rows.slice(0, 1) : rows,
-      ),
+      HttpResponse.json({
+        items: new URL(request.url).searchParams.get('statusDiffers') === 'true' ? rows.slice(0, 1) : rows,
+        total: 2,
+      }),
     ),
   );
-  renderWithProviders(<MergeMappingTables targetId={5} runId={100} />);
+  renderWithProviders(<Tables />);
 
   const matched = (await screen.findByText('Aus bus Linnaeus, 1758 (species)')).closest('tr')!;
   expect(within(matched).getByText('Accepted')).toBeInTheDocument();
@@ -131,7 +138,7 @@ test('rejecting a MATCHED name queues + saves a NEW override with targetId clear
       return HttpResponse.json({});
     }),
   );
-  renderWithProviders(<MergeMappingTables targetId={5} runId={100} />);
+  renderWithProviders(<Tables />);
 
   const matchedRow = (await screen.findByText('Aus bus Linnaeus, 1758 (species)')).closest('tr');
   expect(matchedRow).not.toBeNull();
@@ -154,7 +161,7 @@ test('confirming a POSSIBLE_FUZZY name queues + saves a MATCHED override with th
       return HttpResponse.json({});
     }),
   );
-  renderWithProviders(<MergeMappingTables targetId={5} runId={100} />);
+  renderWithProviders(<Tables />);
 
   const possibleRow = (await screen.findByText('Cus dus Miller (species)')).closest('tr');
   expect(possibleRow).not.toBeNull();
@@ -185,7 +192,7 @@ test('re-pointing a name to a different target picked from the target-usage sear
       return HttpResponse.json({});
     }),
   );
-  renderWithProviders(<MergeMappingTables targetId={5} runId={100} />);
+  renderWithProviders(<Tables />);
 
   const newRow = (await screen.findByText('Eus fus (species)')).closest('tr');
   expect(newRow).not.toBeNull();
@@ -200,4 +207,28 @@ test('re-pointing a name to a different target picked from the target-usage sear
   await waitFor(() =>
     expect(overrideBody).toEqual([{ entity: 'name', sourceId: 'n3', category: 'MATCHED', targetId: '99' }]),
   );
+});
+
+test('all rows can be paged through, not only the first ones', async () => {
+  const pages: string[] = [];
+  server.use(
+    http.get('/api/projects/5/merge/100/mapping', ({ request }) => {
+      const q = new URL(request.url).searchParams;
+      pages.push(`${q.get('page')}/${q.get('size')}`);
+      const from = Number(q.get('page')) * Number(q.get('size'));
+      const items = Array.from({ length: 25 }, (_, i) => ({
+        ...nameRows[2],
+        sourceId: String(from + i),
+        sourceLabel: `Name ${from + i}`,
+      }));
+      return HttpResponse.json({ items, total: 1000 });
+    }),
+  );
+  renderWithProviders(<Tables />);
+
+  expect(await screen.findByText('Name 0')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
+  expect(await screen.findByText('Name 25')).toBeInTheDocument();
+  expect(screen.queryByText('Name 0')).not.toBeInTheDocument();
+  expect(pages).toEqual(['0/25', '1/25']);
 });

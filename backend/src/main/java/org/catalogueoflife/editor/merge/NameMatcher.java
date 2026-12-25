@@ -17,7 +17,6 @@ import org.catalogueoflife.editor.name.NameUsage;
 import org.catalogueoflife.editor.nomenclature.ClbNames;
 import org.catalogueoflife.editor.name.NameUsageMapper;
 import org.catalogueoflife.editor.name.Status;
-import org.catalogueoflife.editor.name.dto.ScoredId;
 import org.gbif.nameparser.api.Authorship;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -34,10 +33,9 @@ import org.springframework.stereotype.Service;
 //      target usages share its key. Author compatibility (authorCompatible: CLB's AuthorComparator
 //      per authorship part, stricter on years) then decides the category among those candidates --
 //      see match()'s javadoc for the exact partition.
-//   2. Trigram fuzzy fallback: only when NO target usage shares the source's canonicalKey at all
-//      (an empty candidate set) -- NameUsageMapper.findFuzzyCandidate's pg_trgm `%`/similarity()
-//      query against target.scientificName, rank-qualified (same rank as the source, like the
-//      exact-key path) and gated by coldp.merge.name-similarity (default 0.7).
+//   2. Fuzzy fallback: only when NO target usage shares the source's canonicalKey at all -- the most
+//      similar name of the same rank (see TrigramIndex), gated by coldp.merge.name-similarity
+//      (default 0.7).
 //
 // Deliberately conservative: a canonical-key match with an incompatible/ambiguous author is never
 // silently treated as MATCHED (see POSSIBLE_HOMONYM/POSSIBLE below) -- false merges are far more
@@ -51,12 +49,8 @@ public class NameMatcher {
   private final NameUsageMapper usages;
   private final double threshold;
 
-  // POSSIBLE_FUZZY is review-only -- it's never auto-merged (see Category / this class's javadoc
-  // below) -- so a generous threshold is safe, and actually desirable: the goal is to help a
-  // curator SPOT near-duplicates, not to auto-decide for them. 0.7 is verified against real
-  // Postgres 17 pg_trgm output: single-character typos of a binomial score 0.65-0.80 similarity,
-  // while congeneric-but-different-species noise (e.g. "Panthera leo" vs "Panthera onca") stays
-  // <= 0.50 -- 0.7 catches the former while staying comfortably clear of the latter.
+  // A fuzzy match is only a hint for the review, never merged by itself, so the threshold is generous.
+  // A typo in a binomial scores 0.65-0.80, another species of the same genus at most 0.50.
   public NameMatcher(NameUsageMapper usages,
       @Value("${coldp.merge.name-similarity:0.7}") double threshold) {
     this.usages = usages;
@@ -72,6 +66,8 @@ public class NameMatcher {
    *   <li>{@link Category#MATCHED} -- exactly one target usage shares the source's {@link
    *       #canonicalKey} AND is {@link #compatible} with it. {@code targetId} is that
    *       usage's id, {@code score} is {@code 1.0}.
+   *       Among several compatible ones this is the copy that an earlier merge made of this very
+   *       usage, if there is one (see {@link #copyOf}).
    *   <li>{@link Category#POSSIBLE} -- two or more same-key target usages are compatible
    *       (ambiguous -- ANY could be right). {@code targetId} is the first (lowest-id) of them, a
    *       suggestion only; {@code score} is {@code null}.
@@ -80,34 +76,44 @@ public class NameMatcher {
    *       misapplied name on one side only). {@code targetId} is the first same-key candidate, a suggestion only; {@code
    *       score} is {@code null}.
    *   <li>{@link Category#POSSIBLE_FUZZY} -- no target usage shares the source's canonicalKey at
-   *       all, but {@link NameUsageMapper#findFuzzyCandidate} finds a target whose scientificName
-   *       clears the configured trigram-similarity threshold. {@code targetId}/{@code score} come
+   *       all, but the scientificName of a target clears the configured similarity threshold. {@code targetId}/{@code score} come
    *       from that candidate.
    *   <li>{@link Category#NEW} -- neither an exact-key nor a fuzzy candidate exists. {@code
    *       targetId} and {@code score} are both {@code null}.
    * </ul>
    */
   public List<Candidate> match(int sourceProjectId, int targetProjectId) {
-    List<NameUsage> targets = usages.findAllByProject(targetProjectId);
+    List<NameUsage> targets = usages.findNames(targetProjectId);
     Map<String, List<NameUsage>> byKey =
         targets.stream().collect(Collectors.groupingBy(NameMatcher::canonicalKey));
+    TrigramIndex similar = new TrigramIndex();
+    for (NameUsage t : targets) {
+      similar.add(t.getId(), t.getScientificName(), t.getRank());
+    }
 
     List<Candidate> result = new ArrayList<>();
-    for (NameUsage src : usages.findAllByProject(sourceProjectId)) {
-      result.add(matchOne(src, byKey, targetProjectId));
+    for (NameUsage src : usages.findNames(sourceProjectId)) {
+      result.add(matchOne(src, byKey, similar));
     }
     return result;
   }
 
-  private Candidate matchOne(NameUsage src, Map<String, List<NameUsage>> byKey, int targetProjectId) {
+  private Candidate matchOne(NameUsage src, Map<String, List<NameUsage>> byKey, TrigramIndex similar) {
     String sourceId = String.valueOf(src.getId());
     List<NameUsage> candidates = byKey.getOrDefault(canonicalKey(src), List.of());
     if (!candidates.isEmpty()) {
-      // Grouping preserves target insertion order (findAllByProject is ORDER BY id), so "first"
+      // Grouping preserves target insertion order (findNames is ORDER BY id), so "first"
       // below is deterministically the lowest-id same-key target.
       List<NameUsage> compatible = candidates.stream()
           .filter(c -> compatible(src, c))
           .collect(Collectors.toList());
+      if (compatible.size() > 1) {
+        NameUsage copy = compatible.stream().filter(c -> copyOf(src.getId(), c.getAlternativeId())).findFirst()
+            .orElse(null);
+        if (copy != null) {
+          return new Candidate(sourceId, Category.MATCHED, String.valueOf(copy.getId()), 1.0);
+        }
+      }
       if (compatible.size() == 1) {
         return new Candidate(sourceId, Category.MATCHED, String.valueOf(compatible.get(0).getId()), 1.0);
       } else if (compatible.size() >= 2) {
@@ -115,11 +121,17 @@ public class NameMatcher {
       }
       return new Candidate(sourceId, Category.POSSIBLE_HOMONYM, String.valueOf(candidates.get(0).getId()), null);
     }
-    ScoredId fuzzy = usages.findFuzzyCandidate(targetProjectId, src.getScientificName(), src.getRank(), threshold);
+    TrigramIndex.Hit fuzzy = similar.best(src.getScientificName(), src.getRank(), threshold);
     if (fuzzy != null) {
       return new Candidate(sourceId, Category.POSSIBLE_FUZZY, String.valueOf(fuzzy.id()), fuzzy.score());
     }
     return new Candidate(sourceId, Category.NEW, null, null);
+  }
+
+  // Whether a merge has stamped this record as matched to, or added from, the source record. Merging
+  // the same project again thus finds what it added before, even next to other names like it.
+  static boolean copyOf(int sourceId, List<String> alternativeId) {
+    return alternativeId != null && alternativeId.contains(MergeApplyService.PROVENANCE_SCOPE + ":" + sourceId);
   }
 
   // A misapplied name is the use of a name for another taxon, so it only ever matches another
@@ -134,12 +146,13 @@ public class NameMatcher {
   // fall back to the raw scientificName for unparsed names; rank-qualified so a genus != a species
   // of the same spelling, and notho-qualified so a nothotaxon (hybrid marker, e.g. "Genus xspecies")
   // never collapses onto the same key as the plain (non-hybrid) name of otherwise identical spelling
-  // -- they are different names, not merge candidates.
+  // -- they are different names, not merge candidates. A subgenus given within a species name is left
+  // out: Aedes (Stegomyia) aegypti and Aedes aegypti are the same name.
   public static String canonicalKey(NameUsage u) {
     String core;
     if (notBlank(u.getUninomial())) core = u.getUninomial();
     else if (notBlank(u.getGenus())) core = String.join(" ",
-        s(u.getGenus()), s(u.getInfragenericEpithet()), s(u.getSpecificEpithet()),
+        s(u.getGenus()), notBlank(u.getSpecificEpithet()) ? "" : s(u.getInfragenericEpithet()), s(u.getSpecificEpithet()),
         s(u.getInfraspecificEpithet()), s(u.getCultivarEpithet()));
     else core = s(u.getScientificName());
     return norm(core) + "|" + norm(u.getRank()) + "|" + (u.getNotho() == null ? "" : u.getNotho().name());

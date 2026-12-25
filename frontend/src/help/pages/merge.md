@@ -123,7 +123,11 @@ Use this to check and correct the matches before anything is applied.
    - **Re-point**: match the record to a different name or reference in your project. Search for it
      in **Pick a target …**.
    - **Undo**: take back a correction you haven't saved yet.
-4. Click **Save overrides** (or **Discard**). The impact counts update.
+4. Click **Save overrides** (or **Discard**). The impact counts update. Corrections you haven't saved
+   are also saved when you apply the merge, and Blixa asks before you close the window without them.
+
+If the plan is no use, e.g. because you picked the wrong project, click **Discard plan**. Nothing has
+been added to your project at that point.
 
 ### Apply the merge
 
@@ -139,13 +143,13 @@ Use this to check and correct the matches before anything is applied.
    - **On** (default): all or nothing. If something fails, your project is left exactly as it was.
    - **Off**: the merge is saved in batches. Use this for very large merges. If it fails halfway,
      what was applied stays, and the result is still consistent. Start a new merge from the same
-     source to finish: records that were already added now count as matched instead of being
-     duplicated.
+     source with **Fill gaps** to finish: records that were already added now count as matched
+     instead of being duplicated.
 
    Blixa switches this off for you for plans with more than 5,000 records ("large plan") and when
    every record is new ("full import — no transaction needed").
 
-3. Click **Apply merge**. When it says **Merge complete.**, Blixa lists the records that need a
+3. Click **Apply merge** (**Save corrections and apply** if you have unsaved ones). When it says **Merge complete.**, Blixa lists the records that need a
    look, such as names it had to place elsewhere. Then click **Open target project**, **Start a new
    merge**, or **Close**.
 
@@ -172,7 +176,13 @@ name with the same spelling, so it is added next to it.
 ### What a merge keeps
 
 - **Matched names and references keep your ids**, so links and identifiers stay stable. The source
-  record's id is recorded as an extra identifier on them.
+  record's id is recorded as an extra identifier on them, e.g. `src:42`.
+- **References bring everything along**, including their PDF and BHL link. A PDF your reference already
+  has is never replaced.
+- **A subgenus within a species name makes no difference**: *Aedes (Stegomyia) aegypti* matches
+  *Aedes aegypti*.
+- **If two source records match the same record of yours**, the first counts. The second only fills
+  what is still empty, even with **Overwrite**.
 - **New accepted names** are placed under their nearest matched higher taxon. For example, a new
   species goes under the matching genus in your tree.
 - **New synonyms** of a matched accepted name are added to it.

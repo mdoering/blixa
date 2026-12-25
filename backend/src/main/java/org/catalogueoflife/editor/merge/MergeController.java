@@ -3,11 +3,12 @@ package org.catalogueoflife.editor.merge;
 import java.util.List;
 import org.catalogueoflife.editor.auth.CurrentUser;
 import org.catalogueoflife.editor.merge.dto.ApplyMergeRequest;
-import org.catalogueoflife.editor.merge.dto.MappingRow;
+import org.catalogueoflife.editor.merge.dto.MappingPage;
 import org.catalogueoflife.editor.merge.dto.MergeOverride;
 import org.catalogueoflife.editor.merge.dto.MergeRunResponse;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -37,7 +38,7 @@ import org.springframework.web.bind.annotation.RestController;
 // the target. POST /{runId}/apply (Task 6) is the curator's go-ahead once a PLANNED run's mapping
 // has been reviewed/overridden: MergeApplyService.apply authorizes (same owner/editor tier),
 // requires PLANNED (else 409), and fires the @Async write job -- same 202-now/poll-for-DONE
-// contract as the initial POST.
+// contract as the initial POST. DELETE /{runId} drops a plan that was not applied.
 @RestController
 @RequestMapping("/api/projects/{targetId}/merge")
 public class MergeController {
@@ -73,7 +74,7 @@ public class MergeController {
   }
 
   @GetMapping("/{runId}/mapping")
-  public List<MappingRow> mapping(@PathVariable int targetId, @PathVariable long runId,
+  public MappingPage mapping(@PathVariable int targetId, @PathVariable long runId,
       @RequestParam String entity, @RequestParam(required = false) String category,
       @RequestParam(defaultValue = "false") boolean statusDiffers,
       @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
@@ -86,6 +87,12 @@ public class MergeController {
       @RequestBody List<MergeOverride> overrides) {
     int uid = currentUser.require().getId();
     return service.applyOverrides(uid, targetId, runId, overrides);
+  }
+
+  @DeleteMapping("/{runId}")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void discard(@PathVariable int targetId, @PathVariable long runId) {
+    service.discard(currentUser.require().getId(), targetId, runId);
   }
 
   // transactional is passed through as the raw nullable flag -- MergeApplyService.apply resolves
