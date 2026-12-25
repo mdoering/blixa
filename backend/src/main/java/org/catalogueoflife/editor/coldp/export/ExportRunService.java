@@ -151,8 +151,11 @@ public class ExportRunService {
     try {
       ColdpWriter.Counts counts = writer.write(projectId, targetPath);
       String fileName = downloadFileName(projectId);
-      runs.finish(runId, targetPath.toString(), fileName, Files.size(targetPath),
+      int updated = runs.finish(runId, targetPath.toString(), fileName, Files.size(targetPath),
           counts.nameUsageCount(), counts.referenceCount());
+      if (updated == 0) { // the project was deleted meanwhile
+        Files.deleteIfExists(targetPath);
+      }
     } catch (Exception | Error e) { // an Error too, e.g. out of memory: the run must not stay RUNNING
       log.warn("export run {} failed for project {}: {}", runId, projectId, e.getMessage(), e);
       runs.fail(runId, e.getMessage());

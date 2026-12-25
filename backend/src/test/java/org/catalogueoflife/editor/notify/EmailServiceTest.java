@@ -9,8 +9,11 @@ import static org.mockito.Mockito.when;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
 class EmailServiceTest {
 
@@ -30,7 +33,7 @@ class EmailServiceTest {
   @Test
   void setsCcAndReplyToWhenGiven() {
     JavaMailSender sender = mock(JavaMailSender.class);
-    new EmailService(provider(sender), "noreply@example.org")
+    new EmailService(provider(sender), "noreply@example.org", Runnable::run)
         .send("to@example.org", "cc@example.org", "reply@example.org", "Subj", "Body");
     SimpleMailMessage m = sent(sender);
     assertThat(m.getFrom()).isEqualTo("noreply@example.org");
@@ -44,7 +47,7 @@ class EmailServiceTest {
   @Test
   void omitsBlankCcAndReplyTo() {
     JavaMailSender sender = mock(JavaMailSender.class);
-    new EmailService(provider(sender), "noreply@example.org")
+    new EmailService(provider(sender), "noreply@example.org", Runnable::run)
         .send("to@example.org", " ", null, "Subj", "Body");
     SimpleMailMessage m = sent(sender);
     assertThat(m.getCc()).isNull();
@@ -54,8 +57,33 @@ class EmailServiceTest {
   @Test
   void suppressedWhenFromIsUnset() {
     JavaMailSender sender = mock(JavaMailSender.class);
-    new EmailService(provider(sender), "")
+    new EmailService(provider(sender), "", Runnable::run)
         .send("to@example.org", "cc@example.org", null, "Subj", "Body");
+    verifyNoInteractions(sender);
+  }
+
+  // A mail for a comment that was rolled back, or a slow mail server inside the transaction.
+  @Test
+  void waitsForTheCommit() {
+    JavaMailSender sender = mock(JavaMailSender.class);
+    EmailService emails = new EmailService(provider(sender), "noreply@example.org", Runnable::run);
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      emails.send("to@example.org", "Subj", "Body");
+      verifyNoInteractions(sender);
+      TransactionSynchronizationUtils.triggerAfterCommit();
+      assertThat(sent(sender).getSubject()).isEqualTo("Subj");
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+  }
+
+  @Test
+  void aFullQueueDoesNotBreakTheCaller() {
+    JavaMailSender sender = mock(JavaMailSender.class);
+    new EmailService(provider(sender), "noreply@example.org", task -> {
+      throw new TaskRejectedException("full");
+    }).send("to@example.org", "Subj", "Body");
     verifyNoInteractions(sender);
   }
 }

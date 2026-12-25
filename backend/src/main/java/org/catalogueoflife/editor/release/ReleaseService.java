@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import org.catalogueoflife.editor.config.AfterCommit;
 import org.catalogueoflife.editor.coldp.export.ColdpWriter;
 import org.catalogueoflife.editor.project.Project;
 import org.catalogueoflife.editor.project.ProjectMapper;
@@ -22,8 +23,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 // The project release job: publish authorizes the owner, inserts the BUILDING release row on the
@@ -127,10 +126,8 @@ public class ReleaseService {
     // delete the file only after the row-delete transaction commits
     String path = r.getFilePath();
     if (path != null) {
-      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-        @Override public void afterCommit() {
-          try { Files.deleteIfExists(Path.of(path)); } catch (IOException ignored) { }
-        }
+      AfterCommit.run(() -> {
+        try { Files.deleteIfExists(Path.of(path)); } catch (IOException ignored) { }
       });
     }
   }

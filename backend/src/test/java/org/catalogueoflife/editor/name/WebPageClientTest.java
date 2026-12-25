@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -52,6 +54,12 @@ class WebPageClientTest {
     // Inet6Address.isSiteLocalAddress() does NOT cover it (it only implements the deprecated
     // fec0::/10 prefix), so this exercises the explicit isIpv6UniqueLocal check.
     assertRejectedBeforeAnyFetch("http://[fd00::1]/x");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"100.64.0.1", "100.127.255.254", "0.1.2.3", "198.18.0.1", "240.0.0.1"})
+  void rejectsAddressesThatAreNotOnTheInternet(String address) {
+    assertRejectedBeforeAnyFetch("http://" + address + "/x");
   }
 
   private void assertRejectedBeforeAnyFetch(String url) {

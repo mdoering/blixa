@@ -67,7 +67,8 @@ Use this when the same publication was entered twice, e.g. once with a DOI and o
 5. Click **Merge 2 records into …**.
 
 Every name, synonym link, vernacular name, distribution and other record that cited a merged
-reference now cites the survivor.
+reference now cites the survivor. If the survivor has no PDF yet, it takes over that of a merged
+reference. Any other PDF of a merged reference is deleted.
 
 ## Merge another project
 

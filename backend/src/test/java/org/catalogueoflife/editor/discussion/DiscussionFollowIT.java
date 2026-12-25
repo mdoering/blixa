@@ -2,6 +2,7 @@ package org.catalogueoflife.editor.discussion;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -38,6 +40,7 @@ class DiscussionFollowIT extends AbstractPostgresIT {
   @Autowired AppUserMapper userMapper;
   @Autowired ProjectMemberMapper members;
   @Autowired ObjectMapper json;
+  @Autowired JdbcTemplate jdbc;
 
   @MockitoBean EmailService email; // no real SMTP -- verify the notifier targets the right followers
 
@@ -108,5 +111,32 @@ class DiscussionFollowIT extends AbstractPostgresIT {
        .andExpect(jsonPath("$.followerCount").value(2));
 
     verify(email).send(eq("owner@example.org"), anyString(), anyString());
+  }
+
+  @Test
+  @WithMockUser(username = "folMailOwner")
+  void onlyFollowersWhoCanStillOpenTheDiscussionGetMails() throws Exception {
+    ensureUser("folMailOwner");
+    long pid = createProject("folmail");
+    long did = createDiscussion(pid, "Topic", "body");
+    String base = "/api/projects/" + pid + "/discussions/" + did;
+    for (String name : new String[] {"folStays", "folLeaves", "folDisabled"}) {
+      ensureUser(name);
+      AppUser u = users.requireByUsernameOrNull(name);
+      u.setEmail(name + "@example.org");
+      userMapper.update(u);
+      members.upsert(new ProjectMember((int) pid, u.getId(), Role.EDITOR.dbValue()));
+      mvc.perform(post(base + "/follow").with(csrf()).with(user(name))).andExpect(status().isOk());
+    }
+    jdbc.update("DELETE FROM project_member WHERE project_id = ? AND user_id = ?", pid,
+        users.requireByUsernameOrNull("folLeaves").getId());
+    jdbc.update("UPDATE app_user SET state = 'DISABLED' WHERE username = 'folDisabled'");
+
+    mvc.perform(post(base + "/comments").with(csrf())
+            .contentType(MediaType.APPLICATION_JSON).content("{\"body\":\"hi\"}"))
+       .andExpect(status().isCreated());
+    verify(email).send(eq("folStays@example.org"), anyString(), anyString());
+    verify(email, never()).send(eq("folLeaves@example.org"), anyString(), anyString());
+    verify(email, never()).send(eq("folDisabled@example.org"), anyString(), anyString());
   }
 }

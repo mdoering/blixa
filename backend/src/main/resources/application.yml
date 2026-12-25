@@ -19,6 +19,12 @@ spring:
       # default) multipart resolver limit first.
       max-file-size: 155MB
       max-request-size: 156MB
+  mail:
+    properties:
+      # without these, a mail server that doesn't answer is waited for without end
+      "[mail.smtp.connectiontimeout]": 10000
+      "[mail.smtp.timeout]": 20000
+      "[mail.smtp.writetimeout]": 20000
   security:
     oauth2:
       client:
@@ -42,6 +48,13 @@ mybatis:
     map-underscore-to-camel-case: true
 server:
   port: 8080
+  servlet:
+    session:
+      # A working day: people leave a form open over lunch.
+      timeout: 12h
+      # Sessions are written to disk when the app stops and read when it starts, so that a deploy doesn't
+      # log anyone out. By default to a folder of the app's own below java.io.tmpdir.
+      persistent: true
 editor:
   admin:
     # Comma-separated ORCIDs that auto-become global admin + ACTIVE on login (bootstrap the first

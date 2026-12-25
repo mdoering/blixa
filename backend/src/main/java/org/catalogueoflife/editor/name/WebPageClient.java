@@ -3,6 +3,7 @@ package org.catalogueoflife.editor.name;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
@@ -107,7 +108,8 @@ public class WebPageClient {
     try {
       for (InetAddress addr : InetAddress.getAllByName(host)) {
         if (addr.isLoopbackAddress() || addr.isLinkLocalAddress() || addr.isSiteLocalAddress()
-            || addr.isAnyLocalAddress() || addr.isMulticastAddress() || isIpv6UniqueLocal(addr)) {
+            || addr.isAnyLocalAddress() || addr.isMulticastAddress() || isIpv6UniqueLocal(addr)
+            || isReservedIpv4(addr)) {
           throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "URL not allowed");
         }
       }
@@ -127,6 +129,19 @@ public class WebPageClient {
     }
     byte[] a = addr.getAddress();
     return (a[0] & 0xfe) == 0xfc; // top 7 bits == 1111110 -> fc00::/7
+  }
+
+  // IPv4 ranges that aren't on the internet and that InetAddress has no question for.
+  private static boolean isReservedIpv4(InetAddress addr) {
+    if (!(addr instanceof Inet4Address)) {
+      return false;
+    }
+    int first = addr.getAddress()[0] & 0xff;
+    int second = addr.getAddress()[1] & 0xff;
+    return first == 0 // "this network"
+        || first == 100 && (second & 0xc0) == 64 // 100.64.0.0/10: shared by providers, Tailscale, clouds
+        || first == 198 && (second & 0xfe) == 18 // 198.18.0.0/15: tests of network devices
+        || first >= 240;
   }
 
   // Extracts and decodes the first <title>, or null if the body has none/it's blank -- split out

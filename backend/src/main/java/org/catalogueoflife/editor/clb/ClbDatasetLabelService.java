@@ -1,6 +1,9 @@
 package org.catalogueoflife.editor.clb;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -9,7 +12,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import org.catalogueoflife.editor.clb.ClbImportClient.ClbDatasetRef;
 import org.springframework.stereotype.Service;
 
@@ -19,9 +21,8 @@ import org.springframework.stereotype.Service;
  * "Compare with CLB", etc. -- and tells whether CLB lets us read the dataset at all (a private one
  * is refused, yet still shows up in CLB's global name search).
  *
- * <p>Backed by a small in-memory cache: a project only ever references a handful of CLB datasets and
- * their alias/title change rarely, so a plain map that never evicts is enough (no TTL/size bound
- * needed at this scale). Uses the lightweight per-dataset lookup (ClbImportClient.dataset reads
+ * <p>Backed by a small in-memory cache of the datasets asked for last, each looked up again after a
+ * day: a dataset may be renamed or opened to the public. Uses the lightweight per-dataset lookup (ClbImportClient.dataset reads
  * just alias+title), not the full dataset details. Inaccessible datasets are cached too; a failed
  * lookup (CLB down) is NOT cached and falls back to the key itself, so an outage self-heals.
  */
@@ -29,7 +30,18 @@ import org.springframework.stereotype.Service;
 public class ClbDatasetLabelService {
 
   private final ClbImportClient client;
-  private final Map<String, ClbDatasetRef> cache = new ConcurrentHashMap<>();
+  private static final int MAX_CACHED = 2000;
+  private static final Duration MAX_AGE = Duration.ofDays(1);
+
+  private record Cached(ClbDatasetRef ref, Instant since) {}
+
+  private final Map<String, Cached> cache = Collections.synchronizedMap(
+      new LinkedHashMap<>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Cached> eldest) {
+          return size() > MAX_CACHED;
+        }
+      });
 
   public ClbDatasetLabelService(ClbImportClient client) {
     this.client = client;
@@ -40,18 +52,18 @@ public class ClbDatasetLabelService {
     if (key == null || key.isBlank()) {
       return null;
     }
-    ClbDatasetRef cached = cache.get(key);
-    if (cached != null) {
-      return cached;
+    Cached cached = cache.get(key);
+    if (cached != null && cached.since().isAfter(Instant.now().minus(MAX_AGE))) {
+      return cached.ref();
     }
     ClbDatasetRef ref;
     try {
       ref = client.dataset(key);
     } catch (RuntimeException e) {
-      return null; // CLB unavailable -- do not cache
+      return cached == null ? null : cached.ref(); // CLB unavailable -- do not cache
     }
     if (ref != null) {
-      cache.put(key, ref);
+      cache.put(key, new Cached(ref, Instant.now()));
     }
     return ref;
   }

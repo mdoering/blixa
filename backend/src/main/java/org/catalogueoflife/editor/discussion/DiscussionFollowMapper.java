@@ -35,6 +35,15 @@ public interface DiscussionFollowMapper {
   @Select("SELECT count(*) FROM discussion_follow WHERE project_id = #{projectId} AND discussion_id = #{discussionId}")
   int countFollowers(@Param("projectId") int projectId, @Param("discussionId") int discussionId);
 
-  @Select("SELECT user_id FROM discussion_follow WHERE project_id = #{projectId} AND discussion_id = #{discussionId}")
-  List<Integer> followerIds(@Param("projectId") int projectId, @Param("discussionId") int discussionId);
+  // The addresses of the followers to tell of something: those with one who can still open the
+  // discussion, except the user who did it.
+  @Select("""
+      SELECT u.email FROM discussion_follow f
+      JOIN project_member m ON m.project_id = f.project_id AND m.user_id = f.user_id
+      JOIN app_user u ON u.id = f.user_id AND u.state = 'ACTIVE'
+      WHERE f.project_id = #{projectId} AND f.discussion_id = #{discussionId}
+        AND f.user_id <> #{actorUserId} AND btrim(u.email) <> ''
+      """)
+  List<String> followerEmails(@Param("projectId") int projectId,
+      @Param("discussionId") int discussionId, @Param("actorUserId") int actorUserId);
 }

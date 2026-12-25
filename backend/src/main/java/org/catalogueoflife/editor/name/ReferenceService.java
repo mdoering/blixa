@@ -7,6 +7,7 @@ import java.util.Map;
 import life.catalogue.api.model.CSLType;
 import org.catalogueoflife.editor.audit.AuditService;
 import org.catalogueoflife.editor.audit.Operation;
+import org.catalogueoflife.editor.config.AfterCommit;
 import org.catalogueoflife.editor.name.dto.ContainerTitleFacet;
 import org.catalogueoflife.editor.name.dto.CreateReferenceRequest;
 import org.catalogueoflife.editor.name.dto.UpdateReferenceRequest;
@@ -19,8 +20,6 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.ObjectMapper;
@@ -220,6 +219,8 @@ public class ReferenceService {
     // rows now, or they'd reference a nonexistent entity forever (see validation/IssueMapper.deleteByEntity).
     issues.deleteByEntity(projectId, ENTITY, id);
     audit.record(projectId, userId, ENTITY, id, Operation.DELETE, before, null);
+    // Anyone who has its address can read a PDF, so it goes with the reference.
+    deleteAfterCommit(before.getPdf());
     // The SET NULL can clear year_vs_reference and trip missing_published_in for each citing usage
     // -- mirrors update()'s per-citing-usage ValidationEvent, published from inside this same
     // @Transactional method so ValidationTrigger's AFTER_COMMIT listener only fires once this
@@ -295,23 +296,10 @@ public class ReferenceService {
     return after;
   }
 
-  // Deletes `filename` from disk only once this method's enclosing transaction commits, never on a
-  // rollback -- see attachPdf's javadoc for why deleting eagerly (while a DB write it depends on
-  // could still be undone) risks a committed `pdf` column pointing at a file that is already gone.
-  // Falls back to an immediate delete if there is, for whatever reason, no active transaction to
-  // hook -- both attachPdf and removePdf are @Transactional so that fallback is not expected to be
-  // exercised in practice, but a plain delete is still strictly safer than silently dropping it.
+  // Deletes a PDF once the change that no longer needs it is committed, never on a rollback: the
+  // `pdf` column would point to a file that is gone.
   private void deleteAfterCommit(String filename) {
-    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-      pdfService.delete(filename);
-      return;
-    }
-    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-      @Override
-      public void afterCommit() {
-        pdfService.delete(filename);
-      }
-    });
+    AfterCommit.run(() -> pdfService.delete(filename));
   }
 
   // Facet of distinct container_title (journal name) values for the reconcile UI -- any project

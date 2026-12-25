@@ -95,6 +95,8 @@ The backend reads these environment variables (defaults shown):
 
 In production, `COLDP_EXPORT_DIR` and `COLDP_RELEASE_DIR` should point at **persistent** storage, not `/tmp`: exports are swept on a TTL (`coldp.export.ttl`, default `P7D`) rather than immediately, and releases have **no retention sweep at all** — both need to survive host restarts and container recycles in between. `COLDP_IMPORT_DIR` and `COLDP_PDF_DIR` should be persistent too — uploaded ColDP archives and reference PDFs are served back to users after the request that wrote them.
 
+Deleting a reference or a project deletes its files too. Logins are kept over a restart: Tomcat writes the sessions to a folder below `java.io.tmpdir` when the app stops (`server.servlet.session.store-dir` sets another one). They end after 12 hours without a request (`server.servlet.session.timeout`).
+
 Also relevant: `coldp.clb.base-url` (env `COLDP_CLB_BASE_URL`, default `https://api.checklistbank.org`) — the ChecklistBank API used for COL name matching and merge dataset lookups; point it at `https://api.dev.checklistbank.org` for a dev deployment.
 
 The base default `DB_URL` uses port 5432, but the **`dev` profile overrides it to 5433** (the compose port) via `application-dev.yml`. The `dev` seed user is also overridable: `editor.dev.username`, `editor.dev.password`, `editor.dev.display-name`.

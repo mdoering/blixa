@@ -25,6 +25,9 @@ import org.catalogueoflife.editor.name.dto.CreateReferenceRequest;
 import org.catalogueoflife.editor.support.AbstractPostgresIT;
 import org.catalogueoflife.editor.user.AppUser;
 import org.catalogueoflife.editor.user.AppUserService;
+import org.catalogueoflife.editor.mergerecords.MergeRecordsService;
+import org.catalogueoflife.editor.project.ProjectService;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -53,6 +56,9 @@ class ReferencePdfIT extends AbstractPostgresIT {
   @Autowired ObjectMapper json;
   @Autowired ReferenceService referenceService;
   @Autowired ColdpWriter writer;
+  @Autowired ProjectService projectService;
+  @Autowired MergeRecordsService mergeRecords;
+  @Autowired JdbcTemplate jdbc;
 
   private void ensureUser(String username) {
     AppUser existing = users.requireByUsernameOrNull(username);
@@ -161,5 +167,66 @@ class ReferencePdfIT extends AbstractPostgresIT {
         recs.stream().filter(r -> String.valueOf(id).equals(r.get(ColdpTerm.ID))).toList();
     assertThat(matches).as("rows for ID=" + id).hasSize(1);
     return matches.get(0);
+  }
+
+  // Whoever has its address can read a PDF, so none may stay behind.
+  @Test
+  @WithMockUser(username = "pdfDeleteOwner")
+  void pdfsGoWithTheirReferenceOrProject() throws Exception {
+    ensureUser("pdfDeleteOwner");
+    int uid = users.requireByUsernameOrNull("pdfDeleteOwner").getId();
+    int pid = (int) createProject("pdfdelete");
+    String first = attach(uid, pid, "One");
+    String second = attach(uid, pid, "Two");
+    mvc.perform(get("/pdf/" + first)).andExpect(status().isOk());
+
+    int firstId = jdbc.queryForObject("SELECT id FROM reference WHERE pdf = ?", Integer.class, first);
+    referenceService.delete(uid, pid, firstId);
+    mvc.perform(get("/pdf/" + first)).andExpect(status().isNotFound());
+    mvc.perform(get("/pdf/" + second)).andExpect(status().isOk());
+
+    Path export = Files.createTempFile("export", ".zip");
+    Path release = Files.createTempFile("release", ".zip");
+    jdbc.update("INSERT INTO export_run (project_id, status, file_path) VALUES (?, 'DONE', ?)",
+        pid, export.toString());
+    jdbc.update("INSERT INTO release (project_id, version, status, file_path, created_by) "
+        + "VALUES (?, '1', 'READY', ?, ?)", pid, release.toString(), uid);
+    projectService.delete(uid, pid);
+    mvc.perform(get("/pdf/" + second)).andExpect(status().isNotFound());
+    assertThat(export).doesNotExist();
+    assertThat(release).doesNotExist();
+  }
+
+  @Test
+  @WithMockUser(username = "pdfMergeOwner")
+  void aMergedDuplicateLeavesItsPdfToTheReferenceKept() throws Exception {
+    ensureUser("pdfMergeOwner");
+    int uid = users.requireByUsernameOrNull("pdfMergeOwner").getId();
+    int pid = (int) createProject("pdfmerge");
+    int kept = jdbc.queryForObject(
+        "INSERT INTO reference (project_id, id, citation, modified_by) VALUES (?, 1000, 'Kept', ?) RETURNING id",
+        Integer.class, pid, uid);
+    String first = attach(uid, pid, "Duplicate one");
+    String second = attach(uid, pid, "Duplicate two");
+    List<Integer> ids = jdbc.queryForList(
+        "SELECT id FROM reference WHERE project_id = ? ORDER BY id", Integer.class, pid);
+
+    mergeRecords.mergeReferences(uid, pid, kept, ids);
+
+    assertThat(jdbc.queryForList("SELECT pdf FROM reference WHERE project_id = ?", String.class, pid))
+        .containsExactly(first);
+    mvc.perform(get("/pdf/" + first)).andExpect(status().isOk());
+    mvc.perform(get("/pdf/" + second)).andExpect(status().isNotFound());
+  }
+
+  private String attach(int uid, int pid, String citation) throws Exception {
+    String body = mvc.perform(post("/api/projects/" + pid + "/references").with(csrf())
+            .contentType(MediaType.APPLICATION_JSON).content("{\"citation\":\"" + citation + "\"}"))
+        .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+    int id = json.readTree(body).get("id").asInt();
+    referenceService.attachPdf(uid, pid, id,
+        new MockMultipartFile("file", "a.pdf", "application/pdf", VALID_PDF));
+    return jdbc.queryForObject("SELECT pdf FROM reference WHERE project_id = ? AND id = ?",
+        String.class, pid, id);
   }
 }

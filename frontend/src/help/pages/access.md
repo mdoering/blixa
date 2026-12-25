@@ -12,7 +12,11 @@ Use this when you want to open your projects.
    on the sign-in page).
 2. Sign in at ORCID and allow Blixa to read your ORCID iD.
 3. You return to Blixa. If your account is already approved you land on your
-   [Dashboard](/help/tour#dashboard).
+   [Dashboard](/help/tour#dashboard), or on the page whose link brought you here.
+
+You stay signed in until you haven't used Blixa for 12 hours. If that happens while a page is open,
+Blixa says **Your session has ended**: click **Sign in**, which opens a new tab, and then come back.
+What you typed is still there.
 
 If you don't have an ORCID iD yet, register for free at [orcid.org](https://orcid.org).
 

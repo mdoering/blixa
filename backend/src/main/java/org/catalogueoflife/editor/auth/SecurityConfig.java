@@ -10,6 +10,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.savedrequest.NullRequestCache;
 
 @Configuration
 public class SecurityConfig {
@@ -54,6 +55,9 @@ public class SecurityConfig {
             .loginProcessingUrl("/api/auth/login")
             .successHandler((req, res, a) -> res.setStatus(HttpStatus.OK.value()))
             .failureHandler((req, res, e) -> res.setStatus(HttpStatus.UNAUTHORIZED.value())))
+        // Requests that need a login come from the SPA, which finds its own way back. Remembering them
+        // would give every anonymous request a session.
+        .requestCache(cache -> cache.requestCache(new NullRequestCache()))
         // After an ORCID login always land on the SPA root, NOT the saved request. Without this the
         // default SavedRequestAwareAuthenticationSuccessHandler replays whatever request triggered
         // auth -- typically the SPA's own unauthenticated GET /api/me (which the ExceptionTranslation

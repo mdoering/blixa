@@ -1,29 +1,46 @@
 import { useEffect } from 'react';
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { Center, Container, Loader } from '@mantine/core';
 import { ApiError } from '../api/client';
 import LoadError from '../components/LoadError';
 import { useMe } from './useMe';
 import PendingApprovalPage from './PendingApprovalPage';
 import SignInRedirect from './SignInRedirect';
-import { clearSignedOut } from './signedOut';
+import SessionExpiredDialog from './SessionExpiredDialog';
+import { clearReturnTo, readReturnTo, saveReturnTo } from './returnTo';
+import { setSessionExpired, useSessionExpired } from './sessionExpired';
+import { clearSignedOut, isSignedOut } from './signedOut';
 import { readPendingInvite } from '../invite/pendingInvite';
 
 export default function RequireAuth() {
   const { data, error, isLoading, isFetching, refetch } = useMe();
-  // Signed in again: later sign-ins no longer need to force ORCID re-authentication.
+  const { pathname, search, hash } = useLocation();
+  const here = pathname + search + hash;
+  // Only an answer of the server means "not signed in": a 401 here, or on another request, after
+  // which main.tsx sets the user to null. If the server can't be reached, stay on the page.
+  const unauthenticated = error instanceof ApiError && error.status === 401;
+  const signIn = !isLoading && (data === null || (!data && unauthenticated));
+  const expired = useSessionExpired();
   useEffect(() => {
-    if (data) clearSignedOut();
-  }, [data]);
+    if (data && unauthenticated) setSessionExpired(true);
+  }, [data, unauthenticated]);
+  useEffect(() => {
+    if (data) {
+      // Signed in again: later sign-ins no longer need to force ORCID re-authentication.
+      clearSignedOut();
+      if (data.state === 'ACTIVE') clearReturnTo();
+    } else if (signIn && !isSignedOut()) {
+      saveReturnTo(here);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, signIn]);
   if (isLoading)
     return (
       <Center style={{ margin: 48 }}>
         <Loader />
       </Center>
     );
-  // Only an answer of the server means "not signed in": a 401 here, or on another request, after
-  // which main.tsx sets the user to null. If the server can't be reached, stay on the page.
-  if (data === null || (error instanceof ApiError && error.status === 401)) return <SignInRedirect />;
+  if (signIn) return <SignInRedirect />;
   if (!data) {
     return (
       <Container size="sm" py="xl">
@@ -40,5 +57,13 @@ export default function RequireAuth() {
   // Authenticated but not yet ACTIVE (a pending ORCID self-signup or a disabled account): the API
   // 403s every protected route, so show the gate instead of the app chrome.
   if (data.state && data.state !== 'ACTIVE') return <PendingApprovalPage state={data.state} />;
-  return <Outlet />;
+  // Back from signing in: on to the page they were after. The effect above clears it.
+  const returnTo = readReturnTo();
+  if (returnTo && returnTo !== here) return <Navigate to={returnTo} replace />;
+  return (
+    <>
+      <Outlet />
+      {expired && <SessionExpiredDialog user={data} />}
+    </>
+  );
 }

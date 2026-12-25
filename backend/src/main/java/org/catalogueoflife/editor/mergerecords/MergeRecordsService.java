@@ -12,12 +12,14 @@ import org.catalogueoflife.editor.child.ChildRecords;
 import org.catalogueoflife.editor.child.NameRelationMapper;
 import org.catalogueoflife.editor.child.NameRelationService;
 import org.catalogueoflife.editor.child.dto.NameRelationResponse;
+import org.catalogueoflife.editor.config.AfterCommit;
 import org.catalogueoflife.editor.lock.LockMapper;
 import org.catalogueoflife.editor.mergerecords.dto.MergeResult;
 import org.catalogueoflife.editor.mergerecords.dto.ReferenceMergeCandidate;
 import org.catalogueoflife.editor.mergerecords.dto.UsageMergeCandidate;
 import org.catalogueoflife.editor.name.NameUsage;
 import org.catalogueoflife.editor.name.NameUsageMapper;
+import org.catalogueoflife.editor.name.PdfService;
 import org.catalogueoflife.editor.name.Reference;
 import org.catalogueoflife.editor.name.ReferenceLinks;
 import org.catalogueoflife.editor.name.ReferenceMapper;
@@ -54,12 +56,13 @@ public class MergeRecordsService {
   private final ChildRecords childRecords;
   private final NameRelationMapper relations;
   private final NameRelationService relationService;
+  private final PdfService pdfs;
 
   public MergeRecordsService(MergeRecordsMapper merge, NameUsageMapper usages, ReferenceMapper references,
       ProjectService projects, TreeMapper tree, AuditService audit, ApplicationEventPublisher events,
       IssueMapper issues, LockMapper locks, SynonymAcceptedMapper synonymAccepted, UsageLinks usageLinks,
       ReferenceLinks referenceLinks, ChildRecords childRecords, NameRelationMapper relations,
-      NameRelationService relationService) {
+      NameRelationService relationService, PdfService pdfs) {
     this.merge = merge;
     this.usages = usages;
     this.references = references;
@@ -75,6 +78,7 @@ public class MergeRecordsService {
     this.childRecords = childRecords;
     this.relations = relations;
     this.relationService = relationService;
+    this.pdfs = pdfs;
   }
 
   public List<UsageMergeCandidate> previewUsages(int userId, int projectId, List<Integer> ids) {
@@ -252,6 +256,9 @@ public class MergeRecordsService {
       // mergeUsages's own issues.deleteByEntity call above).
       issues.deleteByEntity(projectId, "reference", d);
       merge.deleteReference(projectId, d);
+      if (ref.getPdf() != null && !takeOverPdf(userId, projectId, survivorId, ref.getPdf())) {
+        AfterCommit.run(() -> pdfs.delete(ref.getPdf()));
+      }
     }
     // Repointing onto the survivor reference can change what YearVsReferenceRule /
     // MissingPublishedInRule find for every former citer of a deleted duplicate -- one event per
@@ -263,6 +270,20 @@ public class MergeRecordsService {
       events.publishEvent(ValidationEvent.forUsage(projectId, usageId));
     }
     return new MergeResult(survivorId, mergedIds.size());
+  }
+
+  /** Gives the survivor the PDF of a duplicate, unless it has one already. */
+  private boolean takeOverPdf(int userId, int projectId, int survivorId, String pdf) {
+    Reference before = references.findByIdInProject(projectId, survivorId);
+    if (before.getPdf() != null) {
+      return false;
+    }
+    if (references.updatePdf(projectId, survivorId, pdf, userId, before.getVersion()) == 0) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "the reference to keep was just changed, try again");
+    }
+    audit.record(projectId, userId, "reference", survivorId, Operation.UPDATE, before,
+        references.findByIdInProject(projectId, survivorId));
+    return true;
   }
 
   private static boolean isTaxon(NameUsage u) {

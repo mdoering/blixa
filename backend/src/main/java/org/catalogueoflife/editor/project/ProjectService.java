@@ -5,6 +5,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 import life.catalogue.api.vocab.License;
 import life.catalogue.common.csl.CslFormatter;
+import org.catalogueoflife.editor.config.AfterCommit;
 import org.catalogueoflife.editor.name.Reference;
 import org.catalogueoflife.editor.name.ReferenceCitationService;
 import org.catalogueoflife.editor.name.ReferenceMapper;
@@ -29,18 +30,20 @@ public class ProjectService {
   private final AppUserService userService;
   private final ReferenceMapper references;
   private final ReferenceCitationService citationService;
+  private final ProjectFiles files;
   // ORCID is "configured" iff the client-id is not the sentinel default (see ConfigController).
   private final boolean orcidConfigured;
 
   public ProjectService(ProjectMapper projects, ProjectMemberMapper members, AppUserMapper users,
       AppUserService userService, ReferenceMapper references, ReferenceCitationService citationService,
-      @Value("${spring.security.oauth2.client.registration.orcid.client-id:unconfigured}") String orcidClientId) {
+      ProjectFiles files, @Value("${spring.security.oauth2.client.registration.orcid.client-id:unconfigured}") String orcidClientId) {
     this.projects = projects;
     this.members = members;
     this.users = users;
     this.userService = userService;
     this.references = references;
     this.citationService = citationService;
+    this.files = files;
     this.orcidConfigured = !"unconfigured".equals(orcidClientId);
   }
 
@@ -130,14 +133,17 @@ public class ProjectService {
   }
 
   // Owner-only project deletion. Every project-scoped FK is ON DELETE CASCADE (V2+), so deleting the
-  // project row drops all of its data (name-usages, references, runs, members, audit, ...).
+  // project row drops all of its data (name-usages, references, runs, members, audit, ...). Its files
+  // follow once that is committed.
   @Transactional
   public void delete(int userId, int projectId) {
     String role = requireRole(userId, projectId);
     if (!role.equals(Role.OWNER.dbValue())) {
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "owner required to delete a project");
     }
+    Runnable deleteFiles = files.deletion(projectId);
     projects.delete(projectId);
+    AfterCommit.run(deleteFiles);
   }
 
   @Transactional

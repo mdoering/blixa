@@ -10,11 +10,12 @@ import { ModalsProvider } from '@mantine/modals';
 import { Notifications } from '@mantine/notifications';
 import App from './App';
 import { ApiError } from './api/client';
+import { onUnauthenticated } from './auth/sessionExpired';
 import { theme } from './theme';
 
 function markUnauthenticatedOn401(error: unknown) {
   if (error instanceof ApiError && error.status === 401) {
-    queryClient.setQueryData(['me'], null);
+    onUnauthenticated(queryClient);
   }
 }
 
