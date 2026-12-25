@@ -4,6 +4,7 @@ import { notifications } from '@mantine/notifications';
 import { ApiError, messageFor } from '../api/client';
 import { bulkChangeStatus, deleteUsage, getUsage, updateUsage, type DeleteMode } from '../api/usages';
 import type { NameUsage, UpdateUsagePayload } from '../api/types';
+import { refreshTree } from '../tree/refreshTree';
 import type { CreateNameAnchor, CreateNameMode } from './CreateNameModal';
 
 // The minimal shape the mutations below need -- both TreeNode and NameUsage satisfy this.
@@ -72,15 +73,13 @@ export function useNameActions(pid: number) {
   const [clbImportTarget, setClbImportTarget] = useState<MoveModalTarget | null>(null);
   const [bulkTarget, setBulkTarget] = useState<{ id: number; scientificName: string | null } | null>(null);
 
-  // `id` is the affected usage: also invalidate its own detail query and path so a currently-open
-  // TaxonDetail (reads ['usage', pid, id]) and Breadcrumb (reads ['treePath', pid, id]) refresh
-  // instead of continuing to show stale/deleted data -- mirrors TaxonDetail's own save.
-  const invalidate = async (id: number) => {
-    await queryClient.invalidateQueries({ queryKey: ['treeRoots', pid] });
-    await queryClient.invalidateQueries({ queryKey: ['treeChildren', pid] });
-    await queryClient.invalidateQueries({ queryKey: ['usageSearch', pid] });
-    await queryClient.invalidateQueries({ queryKey: ['usage', pid, id] });
-    await queryClient.invalidateQueries({ queryKey: ['treePath', pid] });
+  // `id` is the affected usage, whose detail may be open. `around` as for refreshTree.
+  const invalidate = async (id: number, around?: (number | null | undefined)[]) => {
+    void refreshTree(queryClient, pid, around);
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['usageSearch', pid] }),
+      queryClient.invalidateQueries({ queryKey: ['usage', pid, id] }),
+    ]);
   };
 
   const changeStatusMutation = useMutation({
@@ -88,8 +87,8 @@ export function useNameActions(pid: number) {
       const full = await getUsage(pid, usage.id);
       return updateUsage(pid, usage.id, toUpdatePayload(full, status));
     },
-    onSuccess: async (_data, { usage }) => {
-      await invalidate(usage.id);
+    onSuccess: async (saved, { usage }) => {
+      await invalidate(usage.id, [usage.id, saved.parentId]);
       notifications.show({ message: 'Status updated' });
     },
     onError: async (e, { usage }) => {
@@ -98,7 +97,7 @@ export function useNameActions(pid: number) {
           color: 'orange',
           message: 'Changed by someone else — refreshing',
         });
-        await invalidate(usage.id);
+        await invalidate(usage.id, [usage.id]);
         return;
       }
       notifications.show({ color: 'red', message: messageFor(e, 'Could not update status') });
@@ -123,7 +122,7 @@ export function useNameActions(pid: number) {
     mutationFn: (vars: { usage: ActionableUsage; mode?: DeleteMode; reparentTo?: number | null }) =>
       deleteUsage(pid, vars.usage.id, { mode: vars.mode, reparentTo: vars.reparentTo }),
     onSuccess: async (_data, vars) => {
-      await invalidate(vars.usage.id);
+      await invalidate(vars.usage.id, [vars.usage.id, vars.reparentTo ?? undefined]);
       notifications.show({ message: 'Deleted' });
     },
     onError: (e) => {

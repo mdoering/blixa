@@ -143,8 +143,8 @@ export default function MentionTextarea({ pid, value, onChange, onKeyDown, onBlu
           onClick?.(e);
         }}
         onBlur={(e) => {
-          // let a click on a suggestion register before closing
-          setTimeout(() => setToken(null), 150);
+          // Not by a click on a suggestion, which leaves the focus here.
+          setToken(null);
           onBlur?.(e);
         }}
         {...rest}

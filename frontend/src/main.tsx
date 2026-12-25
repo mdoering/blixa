@@ -11,6 +11,7 @@ import { Notifications } from '@mantine/notifications';
 import App from './App';
 import { ApiError } from './api/client';
 import { onUnauthenticated } from './auth/sessionExpired';
+import { AppError } from './components/PageBoundary';
 import { theme } from './theme';
 
 function markUnauthenticatedOn401(error: unknown) {
@@ -31,7 +32,7 @@ const queryClient = new QueryClient({
 });
 
 // A data router, which useBlocker needs (see tree/UnsavedEditsGuard). App declares the actual routes.
-const router = createBrowserRouter([{ path: '*', element: <App /> }]);
+const router = createBrowserRouter([{ path: '*', element: <App />, errorElement: <AppError /> }]);
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

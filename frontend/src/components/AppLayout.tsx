@@ -15,6 +15,7 @@ import ColorSchemeToggle from './ColorSchemeToggle';
 import ActiveObjectiveSelector from './ActiveObjectiveSelector';
 import UserAvatar from './UserAvatar';
 import HelpLink from './HelpLink';
+import PageBoundary from './PageBoundary';
 
 export default function AppLayout() {
   const { data: me } = useMe();
@@ -105,7 +106,9 @@ export default function AppLayout() {
       </AppShell.Navbar>
 
       <AppShell.Main>
-        <Outlet />
+        <PageBoundary>
+          <Outlet />
+        </PageBoundary>
       </AppShell.Main>
 
       <AppShell.Footer>

@@ -1,10 +1,10 @@
-import { Box, Button, Group, Modal, Stack, Text } from '@mantine/core';
+import { Button, Group, Modal, Stack, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { messageFor } from '../api/client';
 import { linkSynonym, unlinkSynonym } from '../api/usages';
-import ClassificationTree from './ClassificationTree';
+import TaxonPicker from './TaxonPicker';
 import type { MoveTarget } from './MoveNameModal';
 
 export interface ChangeAcceptedModalProps {
@@ -73,24 +73,14 @@ export default function ChangeAcceptedModal({
         <Text size="sm" c="dimmed">
           Pick the accepted name this synonym should point to instead.
         </Text>
-        <Box
-          style={{
-            maxHeight: 320,
-            overflowY: 'auto',
-            border: '1px solid var(--mantine-color-gray-3)',
-            borderRadius: 4,
-            padding: 4,
+        <TaxonPicker
+          pid={pid}
+          value={targetId}
+          onChange={(id) => {
+            setTargetId(id);
+            setError(null);
           }}
-        >
-          <ClassificationTree
-            pid={pid}
-            selectedId={targetId}
-            onSelect={(id) => {
-              setTargetId(id);
-              setError(null);
-            }}
-          />
-        </Box>
+        />
         {error && (
           <Text c="red" size="sm">
             {error}

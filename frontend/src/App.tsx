@@ -1,29 +1,33 @@
+import { lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import LoginPage from './auth/LoginPage';
 import RequireAuth from './auth/RequireAuth';
-import InviteAcceptPage from './invite/InviteAcceptPage';
 import AppLayout from './components/AppLayout';
 import PublicLayout from './components/PublicLayout';
+import PageBoundary from './components/PageBoundary';
 import LandingPage from './pages/LandingPage';
-import PublicProjectPage from './pages/PublicProjectPage';
-import PublicDiscussionPage from './pages/PublicDiscussionPage';
-import DashboardPage from './dashboard/DashboardPage';
-import ProjectListPage from './projects/ProjectListPage';
 import ProjectLayout from './projects/ProjectLayout';
-import ProjectMetadataPage from './projects/ProjectMetadataPage';
-import MembersPage from './projects/MembersPage';
-import TreePage from './tree/TreePage';
-import NameSearchPage from './names/NameSearchPage';
-import IssuesPage from './issues/IssuesPage';
-import HistoryPage from './history/HistoryPage';
-import ReferencesPage from './references/ReferencesPage';
-import DiscussionsPage from './discussions/DiscussionsPage';
-import DiscussionDetailPage from './discussions/DiscussionDetailPage';
-import CurrentWorkPage from './lock/CurrentWorkPage';
-import AdminUsersPage from './admin/AdminUsersPage';
-import HomotypicConflictsPage from './homotypy/HomotypicConflictsPage';
-import RelationConflictsPage from './homotypy/RelationConflictsPage';
-import HelpPage from './help/HelpPage';
+
+// Each page is a script of its own, loaded when it is first opened.
+const InviteAcceptPage = lazy(() => import('./invite/InviteAcceptPage'));
+const PublicProjectPage = lazy(() => import('./pages/PublicProjectPage'));
+const PublicDiscussionPage = lazy(() => import('./pages/PublicDiscussionPage'));
+const DashboardPage = lazy(() => import('./dashboard/DashboardPage'));
+const ProjectListPage = lazy(() => import('./projects/ProjectListPage'));
+const ProjectMetadataPage = lazy(() => import('./projects/ProjectMetadataPage'));
+const MembersPage = lazy(() => import('./projects/MembersPage'));
+const TreePage = lazy(() => import('./tree/TreePage'));
+const NameSearchPage = lazy(() => import('./names/NameSearchPage'));
+const IssuesPage = lazy(() => import('./issues/IssuesPage'));
+const HistoryPage = lazy(() => import('./history/HistoryPage'));
+const ReferencesPage = lazy(() => import('./references/ReferencesPage'));
+const DiscussionsPage = lazy(() => import('./discussions/DiscussionsPage'));
+const DiscussionDetailPage = lazy(() => import('./discussions/DiscussionDetailPage'));
+const CurrentWorkPage = lazy(() => import('./lock/CurrentWorkPage'));
+const AdminUsersPage = lazy(() => import('./admin/AdminUsersPage'));
+const HomotypicConflictsPage = lazy(() => import('./homotypy/HomotypicConflictsPage'));
+const RelationConflictsPage = lazy(() => import('./homotypy/RelationConflictsPage'));
+const HelpPage = lazy(() => import('./help/HelpPage'));
 
 export default function App() {
   return (
@@ -33,7 +37,14 @@ export default function App() {
       <Route path="/signin" element={<LoginPage />} />
       {/* Emailed project invitations: public (works signed out), outside RequireAuth so a brand-new
           PENDING account can accept rather than hit the approval gate. */}
-      <Route path="/invite/:token" element={<InviteAcceptPage />} />
+      <Route
+        path="/invite/:token"
+        element={
+          <PageBoundary>
+            <InviteAcceptPage />
+          </PageBoundary>
+        }
+      />
       <Route element={<PublicLayout />}>
         <Route index element={<LandingPage />} />
         <Route path="p/:idOrAlias" element={<PublicProjectPage />} />

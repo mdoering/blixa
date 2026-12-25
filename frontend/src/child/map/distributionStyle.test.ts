@@ -65,3 +65,10 @@ test('legendFor returns the categories present, in palette order, Unspecified la
   expect(legend.map((e) => e.label)).toEqual(['Native', 'Introduced', 'Uncertain', 'Unspecified']);
   expect(legend.find((e) => e.label === 'Unspecified')?.color).toBe(MISSING_COLOR);
 });
+
+test('areaPopupHtml lists some of the names of a group and how many more there are', () => {
+  const html = areaPopupHtml({ names: 'Aus bus\nAus cus', nameCount: 1202, areaId: 'AB', gazetteer: 'tdwg' });
+  expect(html).toContain('Aus bus');
+  expect(html).toContain('Aus cus');
+  expect(html).toContain('and 1,200 more');
+});

@@ -961,3 +961,68 @@ test('a viewer sees no revalidate-group action', async () => {
   await screen.findByLabelText('Scientific name');
   expect(screen.queryByRole('button', { name: 'Revalidate this group' })).not.toBeInTheDocument();
 });
+
+test('an unassessed name has the tabs of a taxon, and Synonyms only if it still has some', async () => {
+  let synonyms = 0;
+  mockCommon(baseUsage({ status: 'UNASSESSED' }));
+  server.use(
+    http.get('/api/projects/4/usages/10/counts', () => HttpResponse.json({ distributions: 2, synonyms })),
+  );
+  const { unmount } = renderWithProviders(<TaxonDetail pid={4} usageId={10} />);
+  expect(await screen.findByRole('tab', { name: 'Distribution (2)' })).toBeInTheDocument();
+  for (const name of ['Vernaculars', 'Media', 'Estimates', 'Biology']) {
+    expect(screen.getByRole('tab', { name })).toBeInTheDocument();
+  }
+  expect(screen.queryByRole('tab', { name: /Synonyms/ })).not.toBeInTheDocument();
+  unmount();
+
+  synonyms = 3;
+  renderWithProviders(<TaxonDetail pid={4} usageId={10} />);
+  expect(await screen.findByRole('tab', { name: 'Synonyms (3)' })).toBeInTheDocument();
+});
+
+test('saving loads the tree again only if it shows what was changed', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(['treeChildren', 4, 1, false], { pages: [[{ id: 10 }]], pageParams: [0] });
+  const treeStale = () => queryClient.getQueryState(['treeChildren', 4, 1, false])?.isInvalidated;
+  let current = baseUsage();
+  mockCommon(current);
+  server.use(
+    http.get('/api/projects/4/usages/10', () => HttpResponse.json(current)),
+    http.put('/api/projects/4/usages/10', async ({ request }) => {
+      current = { ...current, ...((await request.json()) as object), version: Number(current.version) + 1 };
+      return HttpResponse.json(current);
+    }),
+  );
+  renderWithProviders(<TaxonDetail pid={4} usageId={10} />, { queryClient });
+
+  await userEvent.type(await screen.findByLabelText('Remarks'), 'x');
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument());
+  expect(current.remarks).toBe('x');
+  expect(treeStale()).toBe(false);
+
+  await userEvent.type(screen.getByLabelText('Authorship'), 'x');
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(treeStale()).toBe(true));
+});
+
+test('the genus picker searches all genera of the project', async () => {
+  const asked: (string | null)[] = [];
+  mockCommon(baseUsage());
+  server.use(
+    http.get('/api/projects/4/usages', ({ request }) => {
+      const q = new URL(request.url).searchParams.get('q');
+      asked.push(q);
+      return HttpResponse.json({
+        items: q === 'Zyg' ? [{ id: 77, scientificName: 'Zygodon', authorship: 'Hook. & Taylor' }] : [],
+        total: 0,
+      });
+    }),
+  );
+  renderWithProviders(<TaxonDetail pid={4} usageId={10} />);
+  const picker = await screen.findByRole('textbox', { name: 'Nomenclatural genus' });
+  await waitFor(() => expect(asked).toEqual(['Panthera'])); // the genus of the name itself
+  await userEvent.type(picker, 'Zyg');
+  expect(await screen.findByRole('option', { name: 'Zygodon Hook. & Taylor' })).toBeInTheDocument();
+});

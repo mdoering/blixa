@@ -1,7 +1,7 @@
 import { Select } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 export interface Option {
   value: string;
@@ -16,8 +16,12 @@ export interface EntitySelectProps {
   // search text changes; queryKey is extended with q.
   load: (q: string) => Promise<Option[]>;
   queryKey: unknown[];
-  label?: string;
+  label?: ReactNode;
+  ariaLabel?: string;
   placeholder?: string;
+  disabled?: boolean;
+  // Shown instead of "No matches" as long as nothing is typed.
+  emptyMessage?: string;
   // Ensures the currently-selected option renders even if it isn't in the freshly-loaded page.
   current?: Option | null;
 }
@@ -28,7 +32,10 @@ export default function EntitySelect({
   load,
   queryKey,
   label,
+  ariaLabel,
   placeholder,
+  disabled,
+  emptyMessage,
   current,
 }: EntitySelectProps) {
   const [search, setSearch] = useState('');
@@ -51,6 +58,8 @@ export default function EntitySelect({
   return (
     <Select
       label={label}
+      aria-label={ariaLabel}
+      disabled={disabled}
       placeholder={placeholder ?? 'Search…'}
       searchable
       clearable
@@ -64,7 +73,7 @@ export default function EntitySelect({
       onSearchChange={setSearch}
       // the server already filtered; don't hide matches whose label lacks the typed text
       filter={({ options }) => options}
-      nothingFoundMessage={isFetching ? 'Searching…' : 'No matches'}
+      nothingFoundMessage={isFetching ? 'Searching…' : !q && emptyMessage ? emptyMessage : 'No matches'}
     />
   );
 }

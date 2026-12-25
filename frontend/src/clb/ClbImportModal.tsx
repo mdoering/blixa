@@ -33,6 +33,7 @@ import {
 } from '../api/clb';
 import DatasetLabel from './DatasetLabel';
 import { WithHelp } from '../components/HelpLink';
+import { refreshTree } from '../tree/refreshTree';
 
 export interface ClbImportFocalUsage {
   id: number;
@@ -179,8 +180,7 @@ export default function ClbImportModal({ projectId, focalUsage, opened, onClose 
     onSuccess: async () => {
       // Modes A/B (TAXON_SUBTREE/CHILDREN_ONLY) add new usages under the focal, so the tree and
       // search views need invalidating explicitly -- they're not keyed to the focal usage itself.
-      await queryClient.invalidateQueries({ queryKey: ['treeChildren', projectId] });
-      await queryClient.invalidateQueries({ queryKey: ['treeRoots', projectId] });
+      void refreshTree(queryClient, projectId);
       await queryClient.invalidateQueries({ queryKey: ['usageSearch', projectId] });
       // UPDATE_FOCAL attaches synonyms + child entities onto the EXISTING focal usage. Those live
       // under a variety of query keys (['usage', pid, id], ['usageSynonyms', pid, id], and each

@@ -5,7 +5,8 @@ export interface ProjectMetrics {
   acceptedByRank: Record<string, number>;
   synonymsByRank: Record<string, number>;
   supplementary: Record<string, number>;
-  changesSinceLastRelease: Record<string, number>;
+  // All changes ever made, if there is no release yet.
+  changesSinceLastRelease: number;
   contributions: { userId: number; name: string | null; orcid: string | null; count: number }[];
 }
 

@@ -94,8 +94,13 @@ pipeline {
 
           # --- Frontend ---
           echo "== Frontend -> ${HOST}:${APP_DOCROOT} =="
-          rsync -rt --delete -e "ssh $SSHOPT" \
+          # New scripts first, then the index.html that names them. A page opened before this deploy
+          # still loads scripts of its own version when the user moves on, so old ones stay for a while.
+          rsync -rt -e "ssh $SSHOPT" \
+            frontend/dist/assets ${DEPLOY_USER}@${HOST}:${APP_DOCROOT}/
+          rsync -rt --delete --exclude=/assets/ -e "ssh $SSHOPT" \
             frontend/dist/ ${DEPLOY_USER}@${HOST}:${APP_DOCROOT}/
+          $SSH "find ${APP_DOCROOT}/assets -type f -mtime +30 -delete"
         '''
       }
     }

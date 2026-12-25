@@ -55,3 +55,14 @@ pages don't skip/duplicate.
 - Virtualization / windowing of rendered rows (separate follow-up).
 - Server-returned total for roots (the page-length heuristic suffices; roots > 50 is rare).
 - Search-within-siblings / jump-to-child (a different feature).
+
+## Changed 2026-12-25
+
+- **Selected name beyond the loaded page.** The tree expands along the path of the selected name. If the next
+  name on that path isn't among the siblings loaded so far, it is loaded on its own
+  (`GET /tree/nodes/{id}`) and shown below the "Load more" row, instead of loading all pages before it.
+- **Refresh after a change.** `refreshTree(queryClient, pid, around)` only loads the lists that show a changed
+  name, its siblings or its parents. Changes whose extent isn't known on the client (accept subtree, bulk
+  status, merges) still refresh every open level. Nothing waits for the refresh.
+- **Picking a taxon** (move, demote, promote, accepted names) is done with `TaxonPicker`: a search over all
+  accepted names above the tree, which opens at the name found.

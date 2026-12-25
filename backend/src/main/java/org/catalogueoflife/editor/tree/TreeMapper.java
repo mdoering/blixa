@@ -54,6 +54,18 @@ public interface TreeMapper {
       @Param("limit") int limit, @Param("offset") int offset,
       @Param("includeUnassessed") boolean includeUnassessed);
 
+  // One node of the tree, whatever its place among its siblings. Null for a synonym.
+  @Select("""
+      SELECT n.id, n.scientific_name AS scientificName, n.authorship, n.rank, n.status, n.ordinal,
+        (SELECT COUNT(*) FROM name_usage c
+           WHERE c.project_id = n.project_id AND c.parent_id = n.id
+             AND (c.status = 'ACCEPTED' OR (#{includeUnassessed} AND c.status = 'UNASSESSED'))) AS childCount
+      FROM name_usage n
+      WHERE n.project_id = #{projectId} AND n.id = #{id} AND n.status IN ('ACCEPTED', 'UNASSESSED')
+      """)
+  TreeNode findNode(@Param("projectId") int projectId, @Param("id") int id,
+      @Param("includeUnassessed") boolean includeUnassessed);
+
   // Root-first ancestor path (including the node itself) via a recursive walk up parent_id.
   // The anchor (base case) IS filtered to the taxon statuses (ACCEPTED or UNASSESSED): the target
   // id itself must be a tree node, otherwise a synonym's id would leak a (bogus) path out of

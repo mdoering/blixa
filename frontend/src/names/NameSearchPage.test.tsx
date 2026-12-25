@@ -466,3 +466,21 @@ test('select all matching needs a status filter to know the target status', asyn
   await userEvent.click(screen.getByRole('button', { name: /clear selection/i }));
   expect(screen.queryByText(/all 25 matching names are selected/i)).not.toBeInTheDocument();
 });
+
+test('a click in a dialog opened from a row does not select the row', async () => {
+  server.use(
+    http.get('/api/projects/9', () => HttpResponse.json(project)),
+    http.get('/api/projects/9/usages', () => HttpResponse.json({ items: [abiesAlba], total: 1 })),
+    http.get('/api/projects/9/usages/1/counts', () => HttpResponse.json({ children: 0 })),
+    // http.get('/api/projects/9/usages/1') is not mocked: selecting the row would ask for it
+  );
+  renderPage();
+  await screen.findByText('Abies alba');
+  await userEvent.click(screen.getByRole('button', { name: 'Actions' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog');
+  await userEvent.click(within(dialog).getByText(/This can't be undone/));
+  await userEvent.click(within(dialog).getByRole('radio', { name: 'This taxon and its synonyms' }));
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(screen.getByText(/select a name/i)).toBeInTheDocument();
+});

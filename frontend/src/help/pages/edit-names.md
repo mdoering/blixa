@@ -83,7 +83,8 @@ The fields shown depend on the rank:
 - **On a genus**, choose its grammatical **Gender**.
 - **On a species or lower rank**:
   - **Nomenclatural genus** links the name to the genus its epithet agrees with. This is normally
-    the genus in the name, but you can pick another genus from the project, or clear the link.
+    the genus in the name, which the list offers first. Type to find any other genus of the
+    project, or clear the link.
     This field **saves immediately**. You don't need to click **Save**.
   - **Gender** next to it shows the linked genus's gender and can't be edited here. It reads
     **Gender (unconfirmed)** while no genus is linked.
@@ -137,9 +138,9 @@ See [Work together](/help/collaborate) for how locks work.
 
 ## The other tabs
 
-Synonyms, misapplied and unassessed names show only **Details**, **Relations**, **Types**,
-**Issues**, **References** and **Discussions**. The taxon tabs (Synonyms, Vernaculars,
-Distribution, Media, Estimates and Biology) appear only on **accepted** names.
+Synonyms and misapplied names show only **Details**, **Relations**, **Types**, **Issues**,
+**References** and **Discussions**. The taxon tabs (Vernaculars, Distribution, Media, Estimates and
+Biology) appear on **accepted** and **unassessed** names, and **Synonyms** on accepted names.
 
 On most tabs, editors click **Add** to create a record, and use a record's **⋮** menu to **Edit**
 or **Delete** it. Each form has a **Reference** field to cite the source of the record, and a
@@ -183,7 +184,12 @@ Where the taxon occurs: either an **Area (free text)**, or an **Area ID** with i
 A map above the list draws every coded area, coloured by establishment means. Free-text areas
 can't be mapped, and are listed under the map as *Not mappable*. Use the check boxes to show or
 hide layers: **Distribution (focal)**, **Distribution (children)**, **Type specimens (focal)**,
-**Type specimens (children)** and **GBIF occurrences**.
+**Type specimens (children)** and **GBIF occurrences**. The *children* layers show everything below
+the taxon. For a group with very many names, loading them takes a few seconds, and only the first
+5,000 type specimens are drawn.
+
+Click an area to see its records. For the children, that is a list of the names recorded there, up to
+ten of them and how many more there are.
 
 The GBIF occurrence layer needs the taxon to be linked to a Catalogue of Life ID. If it isn't, a
 **Not matched to COL yet** box appears:

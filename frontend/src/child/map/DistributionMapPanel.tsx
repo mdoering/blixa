@@ -2,7 +2,7 @@ import { Suspense, lazy, useState } from 'react';
 import { Alert, Button, Center, Checkbox, Group, Loader, Paper, Stack, Text } from '@mantine/core';
 import { IconMap } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
-import { getMapData } from '../../api/map';
+import { getMapChildren, getMapData } from '../../api/map';
 import { getProject } from '../../api/projects';
 import MatchColModal from './MatchColModal';
 import { GBIF_CHECKLIST_KEY, getGbifCount } from './mapUrls';
@@ -12,6 +12,8 @@ import type { LayerVisibility } from './MapView';
 // maplibre-gl lives entirely inside MapView; lazy-load it so its ~230KB (gzip) bundle stays out
 // of the main entry chunk.
 const LazyMapView = lazy(() => import('./MapView'));
+
+const MAX_NOT_MAPPABLE = 30;
 
 interface Props {
   pid: number;
@@ -40,6 +42,15 @@ export default function DistributionMapPanel({ pid, usageId, canEdit }: Props) {
   const [gbifOverride, setGbifOverride] = useState<boolean | null>(null);
 
   const [matchOpen, setMatchOpen] = useState(false);
+
+  // Everything below the taxon is asked for once one of its layers is switched on: for a large group,
+  // that is a lot of data.
+  const childrenQuery = useQuery({
+    queryKey: ['mapChildren', pid, usageId],
+    queryFn: () => getMapChildren(pid, usageId),
+    enabled: layers.distChildren || layers.typeChildren,
+  });
+  const descendants = childrenQuery.data;
 
   const mapData = mapQuery.data;
   const colId = mapData?.colId ?? null;
@@ -75,10 +86,18 @@ export default function DistributionMapPanel({ pid, usageId, canEdit }: Props) {
     );
   }
 
+  const areas = [
+    ...mapData.distributions,
+    ...(layers.distChildren ? (descendants?.distributions ?? []) : []),
+  ];
   // Free-text areas without a gazetteer code cannot be drawn on the map.
-  const notMappable = mapData.distributions.filter((d) => d.area && !d.areaId);
+  const notMappable = [...new Set(areas.filter((d) => !d.areaId).flatMap((d) => d.area ?? []))];
   // Establishment-means colour legend for the coded distributions actually present.
-  const legend = legendFor(mapData.distributions.filter((d) => d.areaId));
+  const legend = legendFor(areas.filter((d) => d.areaId));
+  const specimensLeftOut =
+    layers.typeChildren && descendants
+      ? descendants.typeSpecimenCount - descendants.typeSpecimens.length
+      : 0;
 
   return (
     <Paper withBorder p="sm">
@@ -115,8 +134,15 @@ export default function DistributionMapPanel({ pid, usageId, canEdit }: Props) {
                 onChange={(e) => setGbifOverride(e.currentTarget.checked)}
               />
             )}
+            {childrenQuery.isLoading && <Loader size="xs" aria-label="Loading the children" />}
           </Group>
         </Group>
+
+        {childrenQuery.isError && (
+          <Text size="xs" c="red">
+            Could not load the children. Switch the layer off and on to try again.
+          </Text>
+        )}
 
         {!colId && (
           <Alert color="blue" variant="light" icon={<IconMap size={16} />} title="Not matched to COL yet">
@@ -145,6 +171,7 @@ export default function DistributionMapPanel({ pid, usageId, canEdit }: Props) {
             checklistKey={GBIF_CHECKLIST_KEY}
             distributions={mapData.distributions}
             typeSpecimens={mapData.typeSpecimens}
+            descendants={descendants}
             layers={layers}
             gbifEnabled={gbifOn && !!colId}
             gbifAvailable={gbifAvailable}
@@ -175,8 +202,17 @@ export default function DistributionMapPanel({ pid, usageId, canEdit }: Props) {
 
         {notMappable.length > 0 && (
           <Text size="xs" c="dimmed">
-            Not mappable (free-text area only):{' '}
-            {notMappable.map((d) => d.area).join(', ')}
+            Not mappable (free-text area only): {notMappable.slice(0, MAX_NOT_MAPPABLE).join(', ')}
+            {notMappable.length > MAX_NOT_MAPPABLE &&
+              ` and ${(notMappable.length - MAX_NOT_MAPPABLE).toLocaleString('en')} more`}
+          </Text>
+        )}
+
+        {specimensLeftOut > 0 && descendants && (
+          <Text size="xs" c="dimmed">
+            Showing {descendants.typeSpecimens.length.toLocaleString('en')} of{' '}
+            {descendants.typeSpecimenCount.toLocaleString('en')} type specimens of the children. Open a
+            smaller group to see all of its specimens.
           </Text>
         )}
       </Stack>

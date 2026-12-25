@@ -25,6 +25,7 @@ import NameActionMenu from './NameActionMenu';
 import { useNameActions } from './useNameActions';
 import { STATUS_META, statusMeta } from './statusMeta';
 import HelpLink from '../components/HelpLink';
+import { refreshTree } from '../tree/refreshTree';
 
 // Same common ranks as CreateNameModal's RANK_OPTIONS (lower-case wire form).
 const RANK_OPTIONS = [
@@ -197,8 +198,7 @@ export default function NameSearchPage() {
       clearSelection();
       await queryClient.invalidateQueries({ queryKey: ['usageSearch', pid] });
       await queryClient.invalidateQueries({ queryKey: ['usage', pid] });
-      await queryClient.invalidateQueries({ queryKey: ['treeRoots', pid] });
-      await queryClient.invalidateQueries({ queryKey: ['treeChildren', pid] });
+      void refreshTree(queryClient, pid);
     },
     onError: (e) =>
       notifications.show({ color: 'red', message: messageFor(e, 'Status change failed') }),
@@ -470,8 +470,7 @@ export default function NameSearchPage() {
         onDone={() => {
           setRowSelection({});
           queryClient.invalidateQueries({ queryKey: ['usageSearch', pid] });
-          queryClient.invalidateQueries({ queryKey: ['treeChildren', pid] });
-          queryClient.invalidateQueries({ queryKey: ['treeRoots', pid] });
+          void refreshTree(queryClient, pid);
         }}
       />
     </Box>

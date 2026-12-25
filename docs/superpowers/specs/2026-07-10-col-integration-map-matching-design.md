@@ -135,6 +135,11 @@ Frontend:
 - IT/asserts: default true on create; toggled off round-trips.
 
 ### Phase 5 — Subtree map-data endpoint
+
+> **Changed 2026-12-25** for large groups: `/usages/{uid}/map` returns only the usage's own records, without
+> the `focal` flag. Everything below it comes from `/usages/{uid}/map/children`, which the UI asks for only
+> when a *children* layer is switched on: distributions grouped by area and establishment means (up to ten
+> names and their number, at most 3,000 groups), and at most 5,000 type specimens plus their total number.
 - `GET /api/projects/{pid}/usages/{uid}/map` →
   ```
   { colId: string|null,

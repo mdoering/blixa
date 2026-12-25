@@ -64,7 +64,7 @@ misspelling or a junior synonym.
 
 1. Open the name's row menu and choose **Change status → Synonym**, or **→ Misapplied**.
 2. In **Demote … to a synonym**, check the **Synonym** / **Misapplied** switch at the top.
-3. In the small tree, pick the accepted name it becomes a synonym of. The name you are demoting
+3. Search for the accepted name it becomes a synonym of, or pick it in the small tree. The name you are demoting
    and everything below it are greyed out.
 4. If the name has children, choose where they go under **Its N children — move to:**
    - **The new accepted name**: they move under the name you picked.
@@ -91,7 +91,7 @@ Use this when a synonym deserves to be an accepted taxon again.
 1. Find the synonym, for example on the **Names** page or via the **Synonyms** tab of its accepted
    name.
 2. Open its row menu and choose **Change status → Accepted**.
-3. In **Promote … to accepted**, choose **Under a parent** and pick its parent in the tree, or
+3. In **Promote … to accepted**, choose **Under a parent** and search for its parent or pick it in the tree, or
    choose **Make it a root**.
 4. If it is a [pro parte](#pro-parte-synonyms) synonym, Blixa lists its accepted names under
    **Keep any as separate synonyms**. Tick the ones where the name should stay a synonym. For each
@@ -117,7 +117,7 @@ Use this when a name is a synonym of more than one accepted taxon, for example a
 was split.
 
 1. Open the synonym's row menu (on the **Names** page) and choose **Add accepted name…**.
-2. Pick the additional accepted name in the tree.
+2. Search for the additional accepted name, or pick it in the tree.
 3. Click **Link**.
 
 The name now shows **Synonym of** with several accepted names, and appears on each of their
@@ -129,7 +129,7 @@ Use this when a synonym is attached to the wrong accepted name.
 
 1. Open the synonym, for example from the **Names** page.
 2. In the **Synonym of** line under the name, click the **⇄** icon (*Change accepted name*).
-3. Pick the correct accepted name in the tree.
+3. Search for the correct accepted name, or pick it in the tree.
 4. Click **Change**.
 
 For a pro parte synonym, this replaces its first accepted name. Use

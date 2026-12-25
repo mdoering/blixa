@@ -11,7 +11,7 @@ describe('ProjectMetrics', () => {
           acceptedByRank: { genus: 2, species: 10 },
           synonymsByRank: { species: 3 },
           supplementary: { reference: 5, typeMaterial: 1 },
-          changesSinceLastRelease: { created: 4, updated: 2 },
+          changesSinceLastRelease: 1234,
           contributions: [],
         }),
       ),
@@ -22,7 +22,7 @@ describe('ProjectMetrics', () => {
     expect(await screen.findByText('12')).toBeInTheDocument();
     // by-rank breakdown lists species
     expect(screen.getByText('species')).toBeInTheDocument();
-    // changes-since-release entries
-    expect(screen.getByText('created')).toBeInTheDocument();
+    expect(screen.getByText('1,234')).toBeInTheDocument();
+    expect(screen.getByText(/changes since the last release/)).toBeInTheDocument();
   });
 });

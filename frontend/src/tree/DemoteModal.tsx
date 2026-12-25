@@ -1,13 +1,14 @@
-import { Alert, Box, Button, Group, Modal, Radio, SegmentedControl, Stack, Text } from '@mantine/core';
+import { Alert, Button, Group, Modal, Radio, SegmentedControl, Stack, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, messageFor } from '../api/client';
 import type { NameUsage } from '../api/types';
 import { demoteUsage, getUsage, getUsageCounts, usageCountsKey, type UsageCounts } from '../api/usages';
-import ClassificationTree from './ClassificationTree';
+import TaxonPicker from './TaxonPicker';
 import type { MoveTarget } from './MoveNameModal';
 import { WithHelp } from '../components/HelpLink';
+import { refreshTree } from './refreshTree';
 
 export interface DemoteModalProps {
   pid: number;
@@ -85,11 +86,9 @@ export default function DemoteModal({ pid, usage, initialStatus, opened, onClose
       });
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['treeRoots', pid] });
-      await queryClient.invalidateQueries({ queryKey: ['treeChildren', pid] });
+      void refreshTree(queryClient, pid, [usage.id, targetId, null]);
       await queryClient.invalidateQueries({ queryKey: ['usageSearch', pid] });
       await queryClient.invalidateQueries({ queryKey: ['usage', pid] });
-      await queryClient.invalidateQueries({ queryKey: ['treePath', pid] });
       await queryClient.invalidateQueries({ queryKey: ['usageSynonyms', pid] });
       await queryClient.invalidateQueries({ queryKey: ['usageAccepted', pid] });
       notifications.show({ message: 'Demoted to synonym' });
@@ -131,25 +130,16 @@ export default function DemoteModal({ pid, usage, initialStatus, opened, onClose
           Pick the accepted name it becomes a synonym of. The name being demoted and its descendants
           are greyed out.
         </Text>
-        <Box
-          style={{
-            maxHeight: 280,
-            overflowY: 'auto',
-            border: '1px solid var(--mantine-color-gray-3)',
-            borderRadius: 4,
-            padding: 4,
+        <TaxonPicker
+          pid={pid}
+          value={targetId}
+          onChange={(id) => {
+            setTargetId(id);
+            setError(null);
           }}
-        >
-          <ClassificationTree
-            pid={pid}
-            selectedId={targetId}
-            onSelect={(id) => {
-              setTargetId(id);
-              setError(null);
-            }}
-            disabledId={usage.id}
-          />
-        </Box>
+          disabledId={usage.id}
+          maxHeight={280}
+        />
 
         {childCount > 0 && (
           <Radio.Group

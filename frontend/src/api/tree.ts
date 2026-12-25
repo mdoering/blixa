@@ -30,6 +30,11 @@ export function getChildren(
   return api<TreeNode[]>(`/api/projects/${pid}/tree/children/${parentId}${pageQuery(params)}`);
 }
 
+// One node, for a selected name beyond the siblings loaded so far.
+export function getNode(pid: number, id: number, params: PageParams = {}): Promise<TreeNode> {
+  return api<TreeNode>(`/api/projects/${pid}/tree/nodes/${id}${pageQuery(params)}`);
+}
+
 export function getPath(pid: number, id: number): Promise<PathNode[]> {
   return api<PathNode[]>(`/api/projects/${pid}/tree/path/${id}`);
 }

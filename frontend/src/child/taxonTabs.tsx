@@ -13,7 +13,7 @@ function propertyKeyOptions(pid: number): () => Promise<Option[]> {
   return () => getPropertyKeys(pid).then((keys) => keys.map((k) => ({ value: k.key, label: k.key })));
 }
 
-// The 5 taxon-level child entities (accepted-only; the backend guards create and demote drops
+// The 5 taxon-level child entities (of accepted and unassessed names only; the backend guards create and demote drops
 // them). Each is a thin ChildEntityTab config over the generic childApi factory. See the
 // child-entities spec.
 

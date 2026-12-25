@@ -1,11 +1,12 @@
-import { Box, Button, Group, Modal, SegmentedControl, Stack, Text } from '@mantine/core';
+import { Button, Group, Modal, SegmentedControl, Stack, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, messageFor } from '../api/client';
 import { moveParent } from '../api/tree';
 import { getUsage } from '../api/usages';
-import ClassificationTree from './ClassificationTree';
+import TaxonPicker from './TaxonPicker';
+import { refreshTree } from './refreshTree';
 
 // The minimal shape needed to move a node -- both TreeNode and NameUsage satisfy it. (version is
 // not carried here: it's re-read fresh inside the mutation, so the optimistic-lock check uses the
@@ -60,14 +61,9 @@ export default function MoveNameModal({ pid, usage, opened, onClose }: MoveNameM
       await moveParent(pid, usage.id, parentId, full.version);
     },
     onSuccess: async () => {
-      // Refresh both the old and new parent's child lists + root list (childCounts shift), plus the
-      // moved node's own detail and breadcrumb path. Invalidating ['treeChildren', pid] is a prefix
-      // match, so every expanded level refetches.
-      await queryClient.invalidateQueries({ queryKey: ['treeRoots', pid] });
-      await queryClient.invalidateQueries({ queryKey: ['treeChildren', pid] });
+      void refreshTree(queryClient, pid, [usage.id, mode === 'root' ? null : targetId]);
       await queryClient.invalidateQueries({ queryKey: ['usageSearch', pid] });
       await queryClient.invalidateQueries({ queryKey: ['usage', pid, usage.id] });
-      await queryClient.invalidateQueries({ queryKey: ['treePath', pid] });
       notifications.show({ message: 'Moved' });
       onClose();
     },
@@ -113,25 +109,15 @@ export default function MoveNameModal({ pid, usage, opened, onClose }: MoveNameM
             <Text size="sm" c="dimmed">
               Pick the new parent below. The name being moved and its descendants are greyed out.
             </Text>
-            <Box
-              style={{
-                maxHeight: 320,
-                overflowY: 'auto',
-                border: '1px solid var(--mantine-color-gray-3)',
-                borderRadius: 4,
-                padding: 4,
+            <TaxonPicker
+              pid={pid}
+              value={targetId}
+              onChange={(id) => {
+                setTargetId(id);
+                setError(null);
               }}
-            >
-              <ClassificationTree
-                pid={pid}
-                selectedId={targetId}
-                onSelect={(id) => {
-                  setTargetId(id);
-                  setError(null);
-                }}
-                disabledId={usage.id}
-              />
-            </Box>
+              disabledId={usage.id}
+            />
             {targetUsage && (
               <Text size="sm">
                 New parent:{' '}

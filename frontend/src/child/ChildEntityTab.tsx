@@ -138,6 +138,10 @@ export default function ChildEntityTab<T>({
     await queryClient.invalidateQueries({ queryKey });
     await queryClient.invalidateQueries({ queryKey: ['usage', pid, usageId] });
     await queryClient.invalidateQueries({ queryKey: ['changes', pid] });
+    if (entity === 'distribution' || entity === 'type material') {
+      void queryClient.invalidateQueries({ queryKey: ['map', pid] });
+      void queryClient.invalidateQueries({ queryKey: ['mapChildren', pid] });
+    }
   };
 
   const save = useMutation({

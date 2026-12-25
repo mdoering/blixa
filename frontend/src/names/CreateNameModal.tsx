@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { messageFor } from '../api/client';
 import { createUsage, linkSynonym } from '../api/usages';
 import type { CreateUsagePayload } from '../api/types';
+import { refreshTree } from '../tree/refreshTree';
 
 export type CreateNameMode = 'root' | 'child' | 'synonym';
 
@@ -135,8 +136,7 @@ export default function CreateNameModal({
     },
     onSuccess: async (id) => {
       createdIdRef.current = null;
-      await queryClient.invalidateQueries({ queryKey: ['treeRoots', pid] });
-      await queryClient.invalidateQueries({ queryKey: ['treeChildren', pid] });
+      void refreshTree(queryClient, pid, mode === 'synonym' ? [] : [anchor?.id ?? null]);
       await queryClient.invalidateQueries({ queryKey: ['usageSearch', pid] });
       notifications.show({ message: 'Name created' });
       onCreated(id);

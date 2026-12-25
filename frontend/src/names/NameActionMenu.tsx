@@ -1,6 +1,6 @@
-import { ActionIcon, Menu, Text } from '@mantine/core';
+import { ActionIcon, Box, Menu, Text } from '@mantine/core';
 import { modals } from '@mantine/modals';
-import { useState } from 'react';
+import { useState, type MouseEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   IconArrowsMove,
@@ -121,8 +121,14 @@ export default function NameActionMenu({
       onConfirm: () => actions.acceptSubtree(usage),
     });
 
+  // React passes events of the dialogs below on to the row this menu is in, although they are elsewhere
+  // on the page: a click there would select the row, a right-click open its menu.
+  const stopFromDialogs = (e: MouseEvent<HTMLElement>) => {
+    if (!e.currentTarget.contains(e.target as Node)) e.stopPropagation();
+  };
+
   return (
-    <>
+    <Box style={{ display: 'contents' }} onClick={stopFromDialogs} onContextMenu={stopFromDialogs}>
       <Menu shadow="md" width={200} opened={opened} onChange={onChange} withinPortal>
         <Menu.Target>
           <ActionIcon
@@ -317,6 +323,6 @@ export default function NameActionMenu({
           onDone={() => onSelect(actions.bulkTarget!.id)}
         />
       )}
-    </>
+    </Box>
   );
 }

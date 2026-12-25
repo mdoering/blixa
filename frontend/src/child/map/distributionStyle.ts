@@ -67,6 +67,9 @@ export interface AreaPopupProps {
   threatStatus?: string | null;
   referenceId?: number | string | null;
   remarks?: string | null;
+  // A group of names recorded for the same area: some of them, one per line, and how many there are.
+  names?: string | null;
+  nameCount?: number | null;
 }
 
 export function areaPopupHtml(p: AreaPopupProps): string {
@@ -87,10 +90,13 @@ export function areaPopupHtml(p: AreaPopupProps): string {
     .filter(([, v]) => v != null && v !== '')
     .map(([k, v]) => `<div><strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}</div>`)
     .join('');
-  const title =
-    p.name != null && p.name !== ''
-      ? `<div style="font-weight:600;font-style:italic;margin-bottom:4px">${escapeHtml(p.name)}</div>`
-      : '';
+  const names = p.names ? p.names.split('\n') : p.name ? [p.name] : [];
+  const more = (p.nameCount ?? names.length) - names.length;
+  const title = names.length
+    ? `<div style="font-weight:600;margin-bottom:4px">${names
+        .map((n) => `<div style="font-style:italic">${escapeHtml(n)}</div>`)
+        .join('')}${more > 0 ? `<div>and ${more.toLocaleString('en')} more</div>` : ''}</div>`
+    : '';
   return `<div style="min-width:180px">${title}${rows}</div>`;
 }
 

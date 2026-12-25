@@ -78,7 +78,7 @@ export const server = setupServer(
   // mocked per-test unless it asserts specific numbers.
   http.get('/api/projects/:pid/metrics', () =>
     HttpResponse.json({ acceptedByRank: {}, synonymsByRank: {}, supplementary: {},
-      changesSinceLastRelease: {}, contributions: [] })),
+      changesSinceLastRelease: 0, contributions: [] })),
   // Default empty synonymy, so any accepted-usage render of TaxonDetail's Synonymy view doesn't
   // need this mocked per-test unless it cares about the actual nested groups.
   http.get('/api/projects/:pid/usages/:id/synonymy', () =>

@@ -50,11 +50,7 @@ export default function TreePage() {
     queryFn: () => getPath(pid, anchorId as number),
     enabled: anchorId != null,
   });
-  // The path runs root..anchor; the anchor itself needn't be opened.
-  const revealIds = useMemo(
-    () => new Set((anchorPath ?? []).map((n) => n.id).filter((id) => id !== anchorId)),
-    [anchorPath, anchorId],
-  );
+  const revealPath = useMemo(() => anchorPath?.map((n) => n.id), [anchorPath]);
   // A provisional (UNASSESSED) selection is hidden in the default backbone-only tree -- show that layer.
   useEffect(() => {
     if (selectedUsage?.status === 'UNASSESSED') setShowUnassessed(true);
@@ -102,7 +98,7 @@ export default function TreePage() {
             onSelect={setSelectedId}
             canEdit={canEdit}
             includeUnassessed={showUnassessed}
-            revealIds={revealIds}
+            revealPath={revealPath}
             onAfterDelete={(id) => {
               if (id === selectedId) setSelectedId(null);
             }}

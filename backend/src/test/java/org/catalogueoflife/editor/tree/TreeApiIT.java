@@ -165,12 +165,20 @@ class TreeApiIT extends AbstractPostgresIT {
         .andExpect(jsonPath("$.error").exists());
     mvc.perform(get("/api/projects/" + pid + "/tree/children/" + animaliaId).with(user("treeOutsider")))
         .andExpect(status().isNotFound());
+    mvc.perform(get("/api/projects/" + pid + "/tree/nodes/" + mammaliaId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.scientificName").value("Mammalia"))
+        .andExpect(jsonPath("$.childCount").value(0));
+    mvc.perform(get("/api/projects/" + pid + "/tree/nodes/" + mammaliaId).with(user("treeOutsider")))
+        .andExpect(status().isNotFound());
     mvc.perform(get("/api/projects/" + pid + "/tree/path/" + mammaliaId).with(user("treeOutsider")))
         .andExpect(status().isNotFound());
 
     // a synonym is never a tree node, so its "path" must not leak out as a 200 -- the recursive
     // CTE's base case is filtered to status = 'ACCEPTED', producing an empty path that
     // TreeService.path turns into 404 (see findPath's Javadoc).
+    mvc.perform(get("/api/projects/" + pid + "/tree/nodes/" + synId))
+        .andExpect(status().isNotFound());
     mvc.perform(get("/api/projects/" + pid + "/tree/path/" + synId))
         .andExpect(status().isNotFound());
   }

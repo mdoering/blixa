@@ -1,4 +1,4 @@
-import { Group, Loader, Paper, SimpleGrid, Stack, Table, Text } from '@mantine/core';
+import { Loader, Paper, SimpleGrid, Stack, Table, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { getProjectMetrics } from '../api/metrics';
 
@@ -24,7 +24,6 @@ export default function ProjectMetrics({ pid }: { pid: number }) {
 
   const accepted = sum(data.acceptedByRank);
   const synonyms = sum(data.synonymsByRank);
-  const changes = data.changesSinceLastRelease ?? {};
   const ranks = Object.keys(data.acceptedByRank ?? {});
 
   return (
@@ -35,6 +34,11 @@ export default function ProjectMetrics({ pid }: { pid: number }) {
         <Stat label="References" value={data.supplementary?.reference ?? 0} />
         <Stat label="Type material" value={data.supplementary?.typeMaterial ?? 0} />
       </SimpleGrid>
+
+      <Text size="sm">
+        <Text span fw={600}>{(data.changesSinceLastRelease ?? 0).toLocaleString()}</Text>{' '}
+        {data.changesSinceLastRelease === 1 ? 'change' : 'changes'} since the last release
+      </Text>
 
       {ranks.length > 0 && (
         <div>
@@ -57,20 +61,6 @@ export default function ProjectMetrics({ pid }: { pid: number }) {
               ))}
             </Table.Tbody>
           </Table>
-        </div>
-      )}
-
-      {Object.keys(changes).length > 0 && (
-        <div>
-          <Text fw={600} size="sm" mb={4}>Changes since last release</Text>
-          <Group gap="lg">
-            {Object.entries(changes).map(([k, v]) => (
-              <Text key={k} size="sm">
-                <Text span fw={600}>{Number(v).toLocaleString()}</Text>{' '}
-                <Text span c="dimmed">{k}</Text>
-              </Text>
-            ))}
-          </Group>
         </div>
       )}
     </Stack>

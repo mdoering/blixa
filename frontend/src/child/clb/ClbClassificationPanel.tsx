@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { applyClbClassification, previewClbClassification, type ClbClassificationStep } from '../../api/clb';
 import { messageFor } from '../../api/client';
+import { refreshTree } from '../../tree/refreshTree';
 
 // Missing ancestors of these ranks are pre-selected for creation; COL's many intermediate ranks
 // (superfamily, infraclass, parvphylum, …) are left for the editor to opt into.
@@ -62,7 +63,8 @@ export default function ClbClassificationPanel({
   const apply = useMutation({
     mutationFn: () => applyClbClassification(pid, usageId, { datasetKey, taxonId, createClbIds: [...create] }),
     onSuccess: async (r) => {
-      for (const key of [['usage', pid, usageId], ['path', pid, usageId], ['treeRoots', pid], ['treeChildren', pid], ['treePath', pid], ['changes', pid]]) {
+      void refreshTree(queryClient, pid);
+      for (const key of [['usage', pid, usageId], ['path', pid, usageId], ['changes', pid]]) {
         await queryClient.invalidateQueries({ queryKey: key });
       }
       notifications.show({

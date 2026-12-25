@@ -1,4 +1,5 @@
 import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { expect, test, vi } from 'vitest';
 import { renderWithProviders } from '../../test/utils';
 import { server, http, HttpResponse } from '../../test/server';
@@ -35,7 +36,6 @@ function mockMap(colId: string | null) {
           {
             usageId: 10,
             name: 'Panthera leo',
-            focal: true,
             gazetteer: 'tdwg',
             areaId: 'AB',
             area: null,
@@ -44,7 +44,7 @@ function mockMap(colId: string | null) {
             referenceId: null,
             remarks: null,
           },
-          { usageId: 10, name: 'Somewhere', focal: true, gazetteer: null, areaId: null, area: 'Free text land' },
+          { usageId: 10, name: 'Somewhere', gazetteer: null, areaId: null, area: 'Free text land' },
         ],
         typeSpecimens: [],
       }),
@@ -112,4 +112,48 @@ test('shows the Match to COL button when the usage has no colId', async () => {
   // No GBIF checkbox without a COL match.
   expect(screen.queryByLabelText('GBIF occurrences')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('GBIF occurrences (none)')).not.toBeInTheDocument();
+});
+
+test('asks for the children only when one of their layers is switched on', async () => {
+  mockProject();
+  mockMap(null);
+  let asked = 0;
+  server.use(
+    http.get('/api/projects/4/usages/10/map/children', () => {
+      asked++;
+      return HttpResponse.json({
+        distributions: [
+          {
+            gazetteer: 'tdwg',
+            areaId: 'CD',
+            area: null,
+            establishmentMeans: 'introduced',
+            nameCount: 12,
+            names: ['Aus bus'],
+          },
+          ...Array.from({ length: 40 }, (_, i) => ({
+            gazetteer: null,
+            areaId: null,
+            area: `Valley ${i}`,
+            establishmentMeans: null,
+            nameCount: 1,
+            names: ['Aus bus'],
+          })),
+        ],
+        typeSpecimens: [],
+        typeSpecimenCount: 7000,
+      });
+    }),
+  );
+  renderWithProviders(<DistributionMapPanel pid={4} usageId={10} canEdit />);
+  await screen.findByText('Native');
+  expect(asked).toBe(0);
+  expect(screen.queryByText('Introduced')).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByLabelText('Distribution (children)'));
+  expect(await screen.findByText('Introduced')).toBeInTheDocument();
+  expect(screen.getByText(/and 11 more$/)).toBeInTheDocument(); // 41 free-text areas, 30 of them shown
+  await userEvent.click(screen.getByLabelText('Type specimens (children)'));
+  expect(screen.getByText(/Showing 0 of 7,000 type specimens/)).toBeInTheDocument();
+  expect(asked).toBe(1);
 });

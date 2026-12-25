@@ -3,12 +3,13 @@ import { IconChevronDown, IconChevronRight, IconLock } from '@tabler/icons-react
 import { useEffect, useRef, useState } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { getChildren } from '../api/tree';
-
-// Children are fetched a page at a time; a node with more shows a "Load more" row (see below).
-const CHILDREN_PAGE = 50;
 import { listLocks } from '../api/locks';
 import type { TreeNode } from '../api/types';
 import NameActionMenu from '../names/NameActionMenu';
+import { useNodeToReveal } from './ClassificationTree';
+
+// Children are fetched a page at a time; a node with more shows a "Load more" row (see below).
+const CHILDREN_PAGE = 50;
 
 const INDENT_PX = 20;
 
@@ -28,8 +29,8 @@ export interface TreeNodeRowProps {
   // Threaded down from the "Show unassessed" toggle so every children fetch includes (or excludes)
   // UNASSESSED nodes consistently with the level above.
   includeUnassessed?: boolean;
-  // Ancestor ids to expand so a selected (e.g. deep-linked) usage becomes visible; see TreePage.
-  revealIds?: ReadonlySet<number>;
+  // See ClassificationTree: root to selected usage, so that a deep-linked one becomes visible.
+  revealPath?: readonly number[];
 }
 
 export default function TreeNodeRow({
@@ -42,7 +43,7 @@ export default function TreeNodeRow({
   onAfterDelete,
   disabledId,
   includeUnassessed = false,
-  revealIds,
+  revealPath,
 }: TreeNodeRowProps) {
   const [expanded, setExpanded] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
@@ -58,7 +59,8 @@ export default function TreeNodeRow({
 
   // Open this node when it lies on the path to the selected usage (it stays user-collapsible), and
   // bring the selected row into view once it renders -- a no-op when it's already visible.
-  const onRevealPath = revealIds?.has(node.id) ?? false;
+  const revealedChildId = revealPath?.[revealPath.indexOf(node.id) + 1 || revealPath.length];
+  const onRevealPath = revealedChildId !== undefined;
   useEffect(() => {
     if (onRevealPath) setExpanded(true);
   }, [onRevealPath]);
@@ -73,6 +75,7 @@ export default function TreeNodeRow({
   const {
     data: childrenPages,
     isLoading,
+    isFetching,
     fetchNextPage,
     isFetchingNextPage,
   } = useInfiniteQuery({
@@ -87,7 +90,9 @@ export default function TreeNodeRow({
     enabled: expanded && hasChildren,
   });
   const children = childrenPages?.pages.flat() ?? [];
-  const remaining = node.childCount - children.length;
+  const revealed = useNodeToReveal(
+    pid, revealedChildId, children, !!childrenPages && !isFetching, includeUnassessed);
+  const remaining = node.childCount - children.length - (revealed ? 1 : 0);
 
   // Every row asks for the same project-wide lock list -- the tree is lazy-recursive (each row
   // fetches its own children), so there's no single container to fetch this once and thread down
@@ -99,6 +104,22 @@ export default function TreeNodeRow({
     refetchInterval: 20_000,
   });
   const lock = locks?.find((l) => l.entityType === 'name_usage' && l.entityId === node.id);
+
+  const childRow = (child: TreeNode) => (
+    <TreeNodeRow
+      key={child.id}
+      pid={pid}
+      node={child}
+      depth={depth + 1}
+      selectedId={selectedId}
+      onSelect={onSelect}
+      canEdit={canEdit}
+      onAfterDelete={onAfterDelete}
+      disabledId={disabledId}
+      includeUnassessed={includeUnassessed}
+      revealPath={revealPath}
+    />
+  );
 
   return (
     // content-visibility virtualization-lite: the browser skips layout + paint of this node's
@@ -204,21 +225,7 @@ export default function TreeNodeRow({
           )}
           {/* Children render in full per loaded page; virtualization of the rendered rows is a
               separate follow-up. */}
-          {children.map((child) => (
-            <TreeNodeRow
-              key={child.id}
-              pid={pid}
-              node={child}
-              depth={depth + 1}
-              selectedId={selectedId}
-              onSelect={onSelect}
-              canEdit={canEdit}
-              onAfterDelete={onAfterDelete}
-              disabledId={disabledId}
-              includeUnassessed={includeUnassessed}
-              revealIds={revealIds}
-            />
-          ))}
+          {children.map(childRow)}
           {remaining > 0 && !isLoading && (
             <UnstyledButton
               onClick={() => fetchNextPage()}
@@ -238,6 +245,7 @@ export default function TreeNodeRow({
               </Group>
             </UnstyledButton>
           )}
+          {revealed && childRow(revealed)}
         </Stack>
       )}
     </Stack>

@@ -63,6 +63,15 @@ public class TreeService {
         Pagination.clampOffset(offset), includeUnassessed);
   }
 
+  public TreeNode node(int actorId, int projectId, int id, boolean includeUnassessed) {
+    projects.requireRole(actorId, projectId);
+    TreeNode node = tree.findNode(projectId, id, includeUnassessed);
+    if (node == null) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "name usage not found");
+    }
+    return node;
+  }
+
   // Builds the accepted subtree rooted at rootId (root included) as a TextTree node tree, each
   // accepted taxon's synonyms nested beneath it: `≡` for those homotypic with it (its homotypic
   // name-relation closure, as on the Synonyms tab), `=` for the rest; extinct taxa get `†`. Any

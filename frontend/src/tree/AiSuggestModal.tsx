@@ -94,8 +94,6 @@ export default function AiSuggestModal({
       notifications.show({ message: `Added synonym ${s.scientificName}` });
       setDone((prev) => new Set(prev).add(synKey(s)));
       queryClient.invalidateQueries({ queryKey: ['usage', pid, usageId] });
-      queryClient.invalidateQueries({ queryKey: ['treeChildren', pid] });
-      queryClient.invalidateQueries({ queryKey: ['treeRoots', pid] });
     },
     onError: (e) => notifications.show({ color: 'red', message: messageFor(e, 'Failed to add synonym') }),
   });

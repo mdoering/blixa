@@ -3,6 +3,7 @@ import { Link, Outlet } from 'react-router-dom';
 import BlixaLogo from './BlixaLogo';
 import AppFooter from './AppFooter';
 import HelpLink from './HelpLink';
+import PageBoundary from './PageBoundary';
 import { useMe } from '../auth/useMe';
 import { useConfig } from '../api/config';
 import { orcidLoginUrl } from '../api/auth';
@@ -36,7 +37,9 @@ export default function PublicLayout() {
         </Group>
       </AppShell.Header>
       <AppShell.Main>
-        <Outlet />
+        <PageBoundary>
+          <Outlet />
+        </PageBoundary>
       </AppShell.Main>
       <AppShell.Footer>
         <AppFooter />

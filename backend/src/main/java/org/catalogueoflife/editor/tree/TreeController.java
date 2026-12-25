@@ -45,6 +45,14 @@ public class TreeController {
     return service.listChildren(uid, pid, parentId, limit, offset, unassessed);
   }
 
+  // A single node, for a selected name that lies beyond the page of siblings loaded so far.
+  @GetMapping("/nodes/{id}")
+  public TreeNode node(@PathVariable int pid, @PathVariable int id,
+      @RequestParam(defaultValue = "false") boolean unassessed) {
+    int uid = currentUser.require().getId();
+    return service.node(uid, pid, id, unassessed);
+  }
+
   @GetMapping("/path/{id}")
   public List<PathNode> path(@PathVariable int pid, @PathVariable int id) {
     int uid = currentUser.require().getId();

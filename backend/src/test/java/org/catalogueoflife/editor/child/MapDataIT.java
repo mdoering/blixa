@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
@@ -26,6 +27,7 @@ class MapDataIT extends AbstractPostgresIT {
   @Autowired MockMvc mvc;
   @Autowired AppUserService users;
   @Autowired ObjectMapper json;
+  @Autowired JdbcTemplate jdbc;
 
   private void ensureUser(String u) {
     if (users.requireByUsernameOrNull(u) == null) users.createLocal(u, "pw", u);
@@ -96,27 +98,34 @@ class MapDataIT extends AbstractPostgresIT {
     mvc.perform(get("/api/projects/" + pid + "/usages/" + genusId + "/map"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.colId").value("PANTH"))
-        .andExpect(jsonPath("$.distributions.length()").value(2))
+        .andExpect(jsonPath("$.distributions.length()").value(1))
         .andExpect(jsonPath("$.distributions[0].usageId").value(genusId))
         .andExpect(jsonPath("$.distributions[0].name").value("Panthera"))
-        .andExpect(jsonPath("$.distributions[0].focal").value(true))
         .andExpect(jsonPath("$.distributions[0].gazetteer").value("tdwg"))
         .andExpect(jsonPath("$.distributions[0].areaId").value("XY"))
         .andExpect(jsonPath("$.distributions[0].establishmentMeans").value("native"))
         .andExpect(jsonPath("$.distributions[0].threatStatus").value("least concern"))
         .andExpect(jsonPath("$.distributions[0].remarks").value("widespread"))
-        .andExpect(jsonPath("$.distributions[1].usageId").value(leoId))
-        .andExpect(jsonPath("$.distributions[1].name").value("Panthera leo"))
-        .andExpect(jsonPath("$.distributions[1].focal").value(false))
-        .andExpect(jsonPath("$.distributions[1].gazetteer").value("tdwg"))
-        .andExpect(jsonPath("$.distributions[1].areaId").value("AB"))
+        .andExpect(jsonPath("$.typeSpecimens.length()").value(0));
+
+    mvc.perform(get("/api/projects/" + pid + "/usages/" + genusId + "/map/children"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.distributions.length()").value(1))
+        .andExpect(jsonPath("$.distributions[0].names[0]").value("Panthera leo"))
+        .andExpect(jsonPath("$.distributions[0].nameCount").value(1))
+        .andExpect(jsonPath("$.distributions[0].gazetteer").value("tdwg"))
+        .andExpect(jsonPath("$.distributions[0].areaId").value("AB"))
+        .andExpect(jsonPath("$.typeSpecimenCount").value(1))
         .andExpect(jsonPath("$.typeSpecimens.length()").value(1))
         .andExpect(jsonPath("$.typeSpecimens[0].usageId").value(leoId))
         .andExpect(jsonPath("$.typeSpecimens[0].name").value("Panthera leo"))
-        .andExpect(jsonPath("$.typeSpecimens[0].focal").value(false))
         .andExpect(jsonPath("$.typeSpecimens[0].status").value("holotype"))
         .andExpect(jsonPath("$.typeSpecimens[0].latitude").value(-33.9))
         .andExpect(jsonPath("$.typeSpecimens[0].longitude").value(18.4))
+        .andExpect(jsonPath("$.typeSpecimens[0].locality").value("Cape of Good Hope"));
+
+    mvc.perform(get("/api/projects/" + pid + "/usages/" + leoId + "/map"))
+        .andExpect(status().isOk())
         .andExpect(jsonPath("$.typeSpecimens[0].locality").value("Cape of Good Hope"));
 
     // A usage not in the project (or the project not visible to the caller) -> 404, not a leak.
@@ -124,5 +133,35 @@ class MapDataIT extends AbstractPostgresIT {
     // subtree with multiple descendants.)
     mvc.perform(get("/api/projects/" + pid + "/usages/" + (tigrisId + 100000) + "/map"))
         .andExpect(status().isNotFound());
+  }
+
+  @Test
+  @WithMockUser(username = "mapGroups")
+  void theAreasOfAllDescendantsAreGrouped() throws Exception {
+    ensureUser("mapGroups");
+    int pid = (int) createProject();
+    int genus = json.readTree(createUsage(pid, "Aus", "genus", null)).get("id").asInt();
+    jdbc.update("INSERT INTO name_usage (project_id, id, scientific_name, rank, status, parent_id) "
+        + "SELECT ?, ? + i, 'Aus b' || lpad(i::text, 2, '0'), 'species', 'ACCEPTED', ? "
+        + "FROM generate_series(1, 12) i", pid, genus, genus);
+    jdbc.update("INSERT INTO distribution (project_id, id, usage_id, gazetteer, area_id, establishment_means) "
+        + "SELECT ?, i, ? + i, 'tdwg', 'GER', 'native' FROM generate_series(1, 12) i", pid, genus);
+    jdbc.update("INSERT INTO distribution (project_id, id, usage_id, gazetteer, area_id, establishment_means) "
+        + "SELECT ?, 100 + i, ? + i, 'tdwg', 'GER', 'introduced' FROM generate_series(1, 2) i", pid, genus);
+    jdbc.update("INSERT INTO distribution (project_id, id, usage_id, area) "
+        + "SELECT ?, 200 + i, ? + i, 'Alps' FROM generate_series(1, 12) i", pid, genus);
+
+    mvc.perform(get("/api/projects/" + pid + "/usages/" + genus + "/map/children"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.distributions.length()").value(3))
+        .andExpect(jsonPath("$.distributions[0].areaId").value("GER"))
+        .andExpect(jsonPath("$.distributions[0].establishmentMeans").value("native"))
+        .andExpect(jsonPath("$.distributions[0].nameCount").value(12))
+        .andExpect(jsonPath("$.distributions[0].names.length()").value(10))
+        .andExpect(jsonPath("$.distributions[0].names[0]").value("Aus b01"))
+        .andExpect(jsonPath("$.distributions[1].establishmentMeans").value("introduced"))
+        .andExpect(jsonPath("$.distributions[1].nameCount").value(2))
+        .andExpect(jsonPath("$.distributions[2].area").value("Alps"))
+        .andExpect(jsonPath("$.distributions[2].nameCount").value(12));
   }
 }

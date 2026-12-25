@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { messageFor } from '../api/client';
 import { insertBulk, previewBulk, type BulkPreview, type BulkPreviewNode } from '../api/bulk';
 import { WithHelp } from '../components/HelpLink';
+import { refreshTree } from '../tree/refreshTree';
 
 export interface BulkAddTarget {
   id: number;
@@ -70,8 +71,7 @@ export default function BulkAddModal({ pid, target, opened, onClose, onDone, fix
   const insertMut = useMutation({
     mutationFn: () => insertBulk(pid, { targetId: target.id, mode, text }),
     onSuccess: async (res) => {
-      await queryClient.invalidateQueries({ queryKey: ['treeRoots', pid] });
-      await queryClient.invalidateQueries({ queryKey: ['treeChildren', pid] });
+      void refreshTree(queryClient, pid, [target.id]);
       await queryClient.invalidateQueries({ queryKey: ['usageSearch', pid] });
       await queryClient.invalidateQueries({ queryKey: ['usageSynonyms', pid] });
       notifications.show({ message: `Inserted ${res.created} names` });

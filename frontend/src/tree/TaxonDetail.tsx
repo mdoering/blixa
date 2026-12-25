@@ -37,7 +37,7 @@ import { getAiConfig } from '../api/ai';
 import { revalidateSubtree } from '../api/issues';
 import { getReference } from '../api/references';
 import BhlPageModal from './BhlPageModal';
-import type { UpdateUsagePayload } from '../api/types';
+import type { NameUsage, UpdateUsagePayload } from '../api/types';
 import CurieId from '../components/CurieId';
 import InfoLabel from '../components/InfoLabel';
 import LoadError from '../components/LoadError';
@@ -61,6 +61,7 @@ import { useUsageLock } from '../lock/useUsageLock';
 import IssueList from './IssueList';
 import Synonymy from './Synonymy';
 import AiSuggestModal from './AiSuggestModal';
+import { refreshTree } from './refreshTree';
 import UnsavedEditsGuard from './UnsavedEditsGuard';
 import {
   describeField,
@@ -76,6 +77,15 @@ const STATUS_OPTIONS = [
   { value: 'MISAPPLIED', label: 'Misapplied' },
   { value: 'UNASSESSED', label: 'Unassessed' },
 ];
+
+// What a row of the tree shows of a name.
+const TREE_FIELDS = ['scientificName', 'authorship', 'rank', 'status'] as const;
+
+// With the authorship, as homonyms are what the genus is picked for.
+const genusOption = (g: NameUsage) => ({
+  value: String(g.id),
+  label: [g.scientificName ?? `#${g.id}`, g.authorship].filter(Boolean).join(' '),
+});
 
 // enum name -> human label for a dropdown option, e.g. REPLACEMENT_NAME -> "replacement name".
 function prettyEnum(v: string): string {
@@ -342,18 +352,18 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
       };
       return updateUsage(pid, usageId, payload);
     },
-    onSuccess: async (_saved, submitted) => {
+    onSuccess: async (saved, submitted) => {
       // What was submitted is no longer an unsaved edit; anything typed since still is.
       setLoaded((current) => (current?.name === submitted.name ? submitted : current));
       setConflicts([]);
       // Collapse the identifiers section back to its read-only chip view, now showing whatever
       // was just saved.
       setEditingIds(false);
+      // The tree shows only these. It is loaded in the background, the form is free at once.
+      if (TREE_FIELDS.some((field) => saved[field] !== usage?.[field])) {
+        void refreshTree(queryClient, pid, [usageId, saved.parentId]);
+      }
       await queryClient.invalidateQueries({ queryKey: ['usage', pid, usageId] });
-      // The edited scientificName/authorship/rank/status can all show up in the tree rows.
-      await queryClient.invalidateQueries({ queryKey: ['treeRoots', pid] });
-      await queryClient.invalidateQueries({ queryKey: ['treeChildren', pid] });
-      await queryClient.invalidateQueries({ queryKey: ['treePath', pid] });
       notifications.show({ message: 'Saved' });
     },
     onError: async (e) => {
@@ -390,28 +400,18 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
 
   // Controlled tabs so switching usage (e.g. clicking a synonym) never leaves a now-hidden tab
   // active with a blank panel: fall the selection back to Details whenever the current tab isn't
-  // available for the loaded usage. The taxon-level tabs (synonyms/vernaculars/distribution/media/
-  // estimates/biology) exist only for accepted taxa -- a synonym has none of them.
+  // available for the loaded usage. A synonym has none of the tabs of a taxon.
   const [activeTab, setActiveTab] = useState<string | null>('details');
   useEffect(() => {
     if (!usage) return;
-    const taxonTabs =
-      usage.status === 'ACCEPTED'
-        ? ['synonyms', 'vernaculars', 'distribution', 'media', 'estimates', 'properties']
-        : [];
-    const available = ['details', 'names', 'types', 'issues', 'references', 'discussions', ...taxonTabs];
+    const accepted = usage.status === 'ACCEPTED';
+    const taxon = accepted || usage.status === 'UNASSESSED';
+    const available = ['details', 'names', 'types', 'issues', 'references', 'discussions'];
+    if (accepted || (taxon && counts?.synonyms)) available.push('synonyms');
+    if (taxon) available.push('vernaculars', 'distribution', 'media', 'estimates', 'properties');
     if (activeTab && !available.includes(activeTab)) setActiveTab('details');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [usage, activeTab]);
-
-  // Genus options for a binomial's nomenclatural-genus picker: the project's genus usages. Loaded
-  // only when the usage is a bi/trinomial (has a specific epithet).
-  const { data: generaPage } = useQuery({
-    queryKey: ['genera', pid],
-    queryFn: () => searchUsages(pid, { rank: 'genus', limit: 500, offset: 0 }),
-    enabled: !!usage?.specificEpithet,
-    staleTime: 60_000,
-  });
+  }, [usage, activeTab, counts]);
 
   // Pin/clear the nomenclatural genus link (a direct narrow write, not part of the Details Save).
   const genusMutation = useMutation({
@@ -436,9 +436,12 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
     );
   }
 
-  // The taxon-level entities only apply to accepted taxa (the backend guards create + drops them on
-  // demote), so their tabs only show when accepted.
+  // Only an accepted name can have synonyms. The other records of a taxon (the backend drops them on
+  // demote) an unassessed name has too.
   const isAccepted = usage.status === 'ACCEPTED';
+  const isTaxon = isAccepted || usage.status === 'UNASSESSED';
+  // ... unless it still has some from the time it was accepted.
+  const showSynonyms = isAccepted || (isTaxon && !!counts?.synonyms);
 
   // A plain status edit may only move WITHIN a group (accepted<->unassessed, synonym<->misapplied):
   // crossing the taxon<->synonym boundary must reassign children + set/clear the accepted link, which
@@ -459,16 +462,6 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
   // parent genus and only toggles agreement; suprageneric names show neither.
   const isGenus = form.values.rank === 'genus';
   const isBinomialOrBelow = !!usage.specificEpithet;
-
-  // Options for the nomenclatural-genus picker; ensure the currently-linked genus is present even if
-  // it falls outside the loaded page, so the Select can show its label.
-  const generaOptions = (generaPage?.items ?? []).map((g) => ({
-    value: String(g.id),
-    label: g.scientificName ?? String(g.id),
-  }));
-  if (usage.genusId != null && !generaOptions.some((o) => o.value === String(usage.genusId))) {
-    generaOptions.unshift({ value: String(usage.genusId), label: usage.genusName ?? String(usage.genusId) });
-  }
 
   return (
     <Box>
@@ -550,18 +543,18 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
       <Tabs value={activeTab} onChange={setActiveTab} keepMounted={false}>
         <Tabs.List>
           <Tabs.Tab value="details">Details</Tabs.Tab>
-          {isAccepted && <Tabs.Tab value="synonyms">{tabLabel('Synonyms', counts?.synonyms)}</Tabs.Tab>}
+          {showSynonyms && <Tabs.Tab value="synonyms">{tabLabel('Synonyms', counts?.synonyms)}</Tabs.Tab>}
           <Tabs.Tab value="names">{tabLabel('Relations', counts?.nameRelations)}</Tabs.Tab>
           <Tabs.Tab value="types">{tabLabel('Types', counts?.typeMaterial)}</Tabs.Tab>
-          {isAccepted && (
+          {isTaxon && (
             <Tabs.Tab value="vernaculars">{tabLabel('Vernaculars', counts?.vernaculars)}</Tabs.Tab>
           )}
-          {isAccepted && (
+          {isTaxon && (
             <Tabs.Tab value="distribution">{tabLabel('Distribution', counts?.distributions)}</Tabs.Tab>
           )}
-          {isAccepted && <Tabs.Tab value="media">{tabLabel('Media', counts?.media)}</Tabs.Tab>}
-          {isAccepted && <Tabs.Tab value="estimates">{tabLabel('Estimates', counts?.estimates)}</Tabs.Tab>}
-          {isAccepted && <Tabs.Tab value="properties">{tabLabel('Biology', counts?.properties)}</Tabs.Tab>}
+          {isTaxon && <Tabs.Tab value="media">{tabLabel('Media', counts?.media)}</Tabs.Tab>}
+          {isTaxon && <Tabs.Tab value="estimates">{tabLabel('Estimates', counts?.estimates)}</Tabs.Tab>}
+          {isTaxon && <Tabs.Tab value="properties">{tabLabel('Biology', counts?.properties)}</Tabs.Tab>}
           <Tabs.Tab value="issues">{tabLabel('Issues', counts?.issues)}</Tabs.Tab>
           <Tabs.Tab value="references">{tabLabel('References', usage.referenceId?.length)}</Tabs.Tab>
           <Tabs.Tab value="discussions">{tabLabel('Discussions', counts?.discussions)}</Tabs.Tab>
@@ -712,19 +705,34 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
                 ) : isBinomialOrBelow ? (
                   <Stack gap="sm">
                     <Group grow align="flex-start" gap="md">
-                      <Select
+                      <EntitySelect
                         label={
                           <InfoLabel
                             label="Nomenclatural genus"
                             info="The genus this name's epithet agrees with"
                           />
                         }
-                        aria-label="Nomenclatural genus"
+                        ariaLabel="Nomenclatural genus"
                         placeholder={usage.genus ?? 'genus'}
-                        searchable
-                        clearable
                         disabled={!canEdit || genusMutation.isPending}
-                        data={generaOptions}
+                        queryKey={['genera', pid, usage.genus]}
+                        // offers the genera of that name before anything is typed
+                        load={(q) =>
+                          searchUsages(pid, {
+                            q: q || usage.genus || undefined,
+                            rank: 'genus',
+                            limit: 50,
+                            offset: 0,
+                          }).then((page) => page.items.map(genusOption))
+                        }
+                        current={
+                          usage.genusId != null
+                            ? {
+                                value: String(usage.genusId),
+                                label: usage.genusName ?? String(usage.genusId),
+                              }
+                            : null
+                        }
                         value={usage.genusId != null ? String(usage.genusId) : null}
                         onChange={(v) => genusMutation.mutate(v ? Number(v) : null)}
                       />
@@ -850,33 +858,33 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
           <UsageDiscussionsTab pid={pid} usageId={usageId} />
         </Tabs.Panel>
 
-        {isAccepted && (
+        {isTaxon && (
           <Tabs.Panel value="vernaculars" pt="md">
             <VernacularTab pid={pid} usageId={usageId} canEdit={canEdit} />
           </Tabs.Panel>
         )}
-        {isAccepted && (
+        {isTaxon && (
           <Tabs.Panel value="distribution" pt="md">
             <DistributionTab pid={pid} usageId={usageId} canEdit={canEdit} />
           </Tabs.Panel>
         )}
-        {isAccepted && (
+        {isTaxon && (
           <Tabs.Panel value="media" pt="md">
             <MediaTab pid={pid} usageId={usageId} canEdit={canEdit} />
           </Tabs.Panel>
         )}
-        {isAccepted && (
+        {isTaxon && (
           <Tabs.Panel value="estimates" pt="md">
             <EstimateTab pid={pid} usageId={usageId} canEdit={canEdit} />
           </Tabs.Panel>
         )}
-        {isAccepted && (
+        {isTaxon && (
           <Tabs.Panel value="properties" pt="md">
             <BiologyTab pid={pid} usageId={usageId} canEdit={canEdit} usage={usage} />
           </Tabs.Panel>
         )}
 
-        {isAccepted && (
+        {showSynonyms && (
           <Tabs.Panel value="synonyms" pt="md">
             <Synonymy pid={pid} usageId={usageId} canEdit={canEdit} acceptedName={usage.scientificName} />
           </Tabs.Panel>

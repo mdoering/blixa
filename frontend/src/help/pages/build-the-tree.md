@@ -109,9 +109,10 @@ synonyms with it.
 
 1. Select the taxon and open its row menu, then choose **Move…**. Or click the **⇄** icon
    (*Move to another parent*) at the end of the classification bar above the detail tabs.
-2. Choose **Under a parent** and pick the new parent in the small tree. The taxon you are moving
-   and everything below it are greyed out, so you can't create a loop. The chosen parent appears
-   below the tree as **New parent:**.
+2. Choose **Under a parent** and pick the new parent. Either type part of its name into the search
+   box, which finds any accepted name of the project and opens the small tree there, or click your
+   way through the tree. The taxon you are moving and everything below it are greyed out, so you
+   can't create a loop. The chosen parent appears below the tree as **New parent:**.
 
    Or choose **Make it a root** to take the taxon out of its parent and put it at the top level.
 3. Click **Move**.

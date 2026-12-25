@@ -1,12 +1,13 @@
-import { Box, Button, Checkbox, Group, Modal, SegmentedControl, Stack, Text } from '@mantine/core';
+import { Button, Checkbox, Group, Modal, SegmentedControl, Stack, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, messageFor } from '../api/client';
 import { getAccepted, getUsage, promoteUsage } from '../api/usages';
-import ClassificationTree from './ClassificationTree';
+import TaxonPicker from './TaxonPicker';
 import type { MoveTarget } from './MoveNameModal';
 import { WithHelp } from '../components/HelpLink';
+import { refreshTree } from './refreshTree';
 
 export interface PromoteModalProps {
   pid: number;
@@ -59,11 +60,9 @@ export default function PromoteModal({ pid, usage, opened, onClose }: PromoteMod
       });
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['treeRoots', pid] });
-      await queryClient.invalidateQueries({ queryKey: ['treeChildren', pid] });
+      void refreshTree(queryClient, pid, [usage.id, mode === 'root' ? null : parentId]);
       await queryClient.invalidateQueries({ queryKey: ['usageSearch', pid] });
       await queryClient.invalidateQueries({ queryKey: ['usage', pid] });
-      await queryClient.invalidateQueries({ queryKey: ['treePath', pid] });
       await queryClient.invalidateQueries({ queryKey: ['usageSynonyms', pid] });
       await queryClient.invalidateQueries({ queryKey: ['usageAccepted', pid] });
       notifications.show({ message: 'Promoted to accepted' });
@@ -111,24 +110,15 @@ export default function PromoteModal({ pid, usage, opened, onClose }: PromoteMod
             <Text size="sm" c="dimmed">
               Pick the parent in the classification.
             </Text>
-            <Box
-              style={{
-                maxHeight: 280,
-                overflowY: 'auto',
-                border: '1px solid var(--mantine-color-gray-3)',
-                borderRadius: 4,
-                padding: 4,
+            <TaxonPicker
+              pid={pid}
+              value={parentId}
+              onChange={(id) => {
+                setParentId(id);
+                setError(null);
               }}
-            >
-              <ClassificationTree
-                pid={pid}
-                selectedId={parentId}
-                onSelect={(id) => {
-                  setParentId(id);
-                  setError(null);
-                }}
-              />
-            </Box>
+              maxHeight={280}
+            />
           </>
         ) : (
           <Text size="sm" c="dimmed">
