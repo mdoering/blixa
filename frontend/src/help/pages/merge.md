@@ -14,8 +14,8 @@ Both need the **owner** or **editor** role.
 Use this when the same name was entered more than once and you want a single record.
 
 You pick one record as the **survivor**. Everything attached to the others moves to it: children,
-synonyms, basionym links, name relations, vernacular names, distributions, type material, media,
-properties and estimates. The other records are then deleted. The survivor keeps its own name,
+synonyms, genus links, name relations, vernacular names, distributions, type material, media,
+properties, estimates and discussions. The other records are then deleted. The survivor keeps its own name,
 authorship, status, published-in reference and other fields. Nothing is copied over field by field.
 
 1. Open **Names** and search for the duplicates, e.g. type `Lynx rufus` and filter by rank.
@@ -31,7 +31,8 @@ The table refreshes and the merged duplicates are gone. The survivor is revalida
 is recorded in [History](/help/collaborate#history).
 
 If any of the records has accepted children, the survivor must be an **accepted** name. Accepted
-children can only sit under an accepted name.
+children can only sit under an accepted name. A synonym can't take over vernacular names, distributions
+or other taxon data either: pick the accepted or unassessed name as the survivor.
 
 A name can't be merged into one that sits below it in the tree, such as a genus into its own
 subgenus. Keep the higher name as the survivor, or move the lower one out first.

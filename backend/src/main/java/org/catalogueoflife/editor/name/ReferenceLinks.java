@@ -37,28 +37,29 @@ public class ReferenceLinks {
     }
   }
 
-  // Logs, for everything that cites this reference, that the link is cleared. Call BEFORE deleting
-  // the reference: afterwards the links are gone (see ReferenceService.delete).
-  public void logCleared(int userId, int projectId, int refId) {
+  // Logs, for everything that cites this reference, that it now cites `newId` instead, or nothing if
+  // null. Call BEFORE the change: afterwards the links can't be told any more.
+  public void logRelinked(int userId, int projectId, int refId, Integer newId) {
     Map<Integer, Map<String, Object>> before = new LinkedHashMap<>();
     Map<Integer, Map<String, Object>> after = new LinkedHashMap<>();
     for (int id : usages.findIdsByPublishedInReference(projectId, refId)) {
       before.computeIfAbsent(id, k -> new LinkedHashMap<>()).put("publishedInReferenceId", refId);
-      after.computeIfAbsent(id, k -> new LinkedHashMap<>()).put("publishedInReferenceId", null);
+      after.computeIfAbsent(id, k -> new LinkedHashMap<>()).put("publishedInReferenceId", newId);
     }
     for (NameUsage u : usages.findReferenceIdsCiting(projectId, refId)) {
-      List<Integer> rest = u.getReferenceId().stream().filter(r -> !Objects.equals(r, refId)).toList();
+      List<Integer> ids = u.getReferenceId().stream()
+          .map(r -> r == refId ? newId : r).filter(Objects::nonNull).distinct().toList();
       before.computeIfAbsent(u.getId(), k -> new LinkedHashMap<>()).put("referenceId", u.getReferenceId());
-      after.computeIfAbsent(u.getId(), k -> new LinkedHashMap<>()).put("referenceId", rest);
+      after.computeIfAbsent(u.getId(), k -> new LinkedHashMap<>()).put("referenceId", ids);
     }
     audit.recordAll(projectId, userId, "name_usage", Operation.UPDATE, before.keySet().stream()
         .map(id -> new AuditService.Entry(id, before.get(id), after.get(id))).toList());
 
     Map<String, Object> cited = Map.of("referenceId", refId);
-    Map<String, Object> cleared = Collections.singletonMap("referenceId", null);
+    Map<String, Object> relinked = Collections.singletonMap("referenceId", newId);
     references.findRecordsCiting(projectId, refId).stream()
         .collect(Collectors.groupingBy(Citing::entity, LinkedHashMap::new, Collectors.toList()))
         .forEach((entity, records) -> audit.recordAll(projectId, userId, entity, Operation.UPDATE,
-            records.stream().map(r -> new AuditService.Entry(r.id(), cited, cleared)).toList()));
+            records.stream().map(r -> new AuditService.Entry(r.id(), cited, relinked)).toList()));
   }
 }

@@ -122,4 +122,30 @@ class DeleteOptionsIT extends AbstractPostgresIT {
     mvc.perform(get("/api/projects/" + pid + "/usages/" + acc2)).andExpect(status().isNotFound());
     mvc.perform(get("/api/projects/" + pid + "/usages/" + syn2)).andExpect(status().isNotFound());
   }
+
+  // Xus is a synonym of two species. Deleting one must not take it away from the other.
+  @Test
+  @WithMockUser(username = "delSynOwner")
+  void proParteSynonymStaysWithTheNameThatIsKept() throws Exception {
+    ensureUser("delSynOwner");
+    long pid = createProject("delproparte");
+    long genus = usage(pid, "Aus", "genus", "accepted", null);
+    long kept = usage(pid, "Aus bus", "species", "accepted", genus);
+    long other = usage(pid, "Cus", "genus", "accepted", null);
+    long gone1 = usage(pid, "Cus dus", "species", "accepted", other);
+    long gone2 = usage(pid, "Cus eus", "species", "accepted", other);
+    long partlyGone = usage(pid, "Xus bus", "species", "synonym", null);
+    link(pid, partlyGone, kept);
+    link(pid, partlyGone, gone1);
+    long allGone = usage(pid, "Yus bus", "species", "synonym", null);
+    link(pid, allGone, gone1);
+    link(pid, allGone, gone2);
+
+    mvc.perform(delete("/api/projects/" + pid + "/usages/" + other).with(csrf()).param("mode", "SUBTREE"))
+       .andExpect(status().isNoContent());
+    mvc.perform(get("/api/projects/" + pid + "/usages/" + allGone)).andExpect(status().isNotFound());
+    mvc.perform(get("/api/projects/" + pid + "/usages/" + partlyGone)).andExpect(status().isOk())
+       .andExpect(jsonPath("$.acceptedParentIds.length()").value(1))
+       .andExpect(jsonPath("$.acceptedParentIds[0]").value((int) kept));
+  }
 }

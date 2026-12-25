@@ -2,6 +2,7 @@ package org.catalogueoflife.editor.mergerecords;
 
 import java.util.Map;
 import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -60,13 +61,21 @@ public interface MergeRecordsMapper {
   @Update("UPDATE taxon_info SET usage_id = #{survivor} WHERE project_id = #{pid} AND usage_id = #{merged}")
   int repointTaxonInfo(@Param("pid") int pid, @Param("merged") int merged, @Param("survivor") int survivor);
 
-  // name_relation has TWO usage pointers; related_usage_id has no FK. Repoint both, then drop self-relations.
+  // name_relation has TWO usage pointers; related_usage_id has no FK. Repoint both, then drop self-relations
+  // (MergeRecordsService).
   @Update("UPDATE name_relation SET usage_id = #{survivor} WHERE project_id = #{pid} AND usage_id = #{merged}")
   int repointRelationUsage(@Param("pid") int pid, @Param("merged") int merged, @Param("survivor") int survivor);
   @Update("UPDATE name_relation SET related_usage_id = #{survivor} WHERE project_id = #{pid} AND related_usage_id = #{merged}")
   int repointRelationRelated(@Param("pid") int pid, @Param("merged") int merged, @Param("survivor") int survivor);
-  @Delete("DELETE FROM name_relation WHERE project_id = #{pid} AND usage_id = related_usage_id")
-  int dropSelfRelations(@Param("pid") int pid);
+  // Species and below that link to the merged genus, and discussions about the merged name.
+  @Update("UPDATE name_usage SET genus_id = #{survivor} WHERE project_id = #{pid} AND genus_id = #{merged}")
+  int repointGenus(@Param("pid") int pid, @Param("merged") int merged, @Param("survivor") int survivor);
+  @Insert("""
+      INSERT INTO discussion_usage (project_id, discussion_id, usage_id)
+      SELECT project_id, discussion_id, #{survivor} FROM discussion_usage
+      WHERE project_id = #{pid} AND usage_id = #{merged}
+      ON CONFLICT DO NOTHING""")
+  int copyDiscussionLinks(@Param("pid") int pid, @Param("merged") int merged, @Param("survivor") int survivor);
 
   // simple child tables (PK (project_id,id) -> no collision on repoint)
   @Update("UPDATE vernacular    SET usage_id = #{survivor} WHERE project_id = #{pid} AND usage_id = #{merged}") int repointVernacular(@Param("pid") int pid, @Param("merged") int merged, @Param("survivor") int survivor);

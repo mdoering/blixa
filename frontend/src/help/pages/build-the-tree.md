@@ -184,6 +184,7 @@ Use this to remove a name, and optionally everything that depends on it. Deletin
    - **This taxon and its synonyms**: also removes the names listed on its Synonyms tab.
    - **Entire subtree (this taxon, its descendants, and their synonyms)**: removes the whole branch.
 
+   A pro parte synonym that also belongs to an accepted name that stays is not deleted, only unlinked.
    For a synonym, only **This taxon only** is offered.
 3. If the taxon has children and you didn't choose the entire subtree, choose where the
    children go:

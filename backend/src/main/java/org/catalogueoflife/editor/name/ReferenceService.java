@@ -203,7 +203,7 @@ public class ReferenceService {
     // ids after the delete below -- capture the array-citing usages BEFORE the delete too, same as
     // citingUsageIds, so both lists are queryable while the reference row still exists.
     List<Integer> arrayCitingUsageIds = usages.findUsageIdsCitingReference(projectId, id);
-    referenceLinks.logCleared(userId, projectId, id);
+    referenceLinks.logRelinked(userId, projectId, id, null);
     if (references.delete(projectId, id) == 0) {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "reference not found");
     }

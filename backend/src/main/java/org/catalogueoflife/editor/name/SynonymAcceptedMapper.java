@@ -49,8 +49,7 @@ public interface SynonymAcceptedMapper {
       """)
   List<Integer> findSynonymsOf(@Param("projectId") int projectId, @Param("acceptedId") int acceptedId);
 
-  // Distinct synonym ids linked to ANY of the given accepted usages -- for the WITH_SYNONYMS /
-  // SUBTREE deletes (a synonym linked pro-parte to an accepted outside the set is still removed).
+  // Distinct synonym ids linked to ANY of the given accepted usages.
   @Select("""
       SELECT DISTINCT synonym_id FROM synonym_accepted
       WHERE project_id = #{projectId}

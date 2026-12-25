@@ -5,6 +5,7 @@ package org.catalogueoflife.editor.name;
 //                  target), its synonyms unlink and survive.
 //  WITH_SYNONYMS - the focal and its synonyms; children reparent as above.
 //  SUBTREE       - the focal, all its descendants, and all their synonyms.
+// A pro parte synonym that is also linked to a name that stays is only unlinked, in every mode.
 public enum DeleteMode {
   FOCAL_ONLY,
   WITH_SYNONYMS,

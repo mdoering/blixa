@@ -8,6 +8,10 @@ import java.util.Map;
 import java.util.Set;
 import org.catalogueoflife.editor.audit.AuditService;
 import org.catalogueoflife.editor.audit.Operation;
+import org.catalogueoflife.editor.child.ChildRecords;
+import org.catalogueoflife.editor.child.NameRelationMapper;
+import org.catalogueoflife.editor.child.NameRelationService;
+import org.catalogueoflife.editor.child.dto.NameRelationResponse;
 import org.catalogueoflife.editor.lock.LockMapper;
 import org.catalogueoflife.editor.mergerecords.dto.MergeResult;
 import org.catalogueoflife.editor.mergerecords.dto.ReferenceMergeCandidate;
@@ -15,8 +19,12 @@ import org.catalogueoflife.editor.mergerecords.dto.UsageMergeCandidate;
 import org.catalogueoflife.editor.name.NameUsage;
 import org.catalogueoflife.editor.name.NameUsageMapper;
 import org.catalogueoflife.editor.name.Reference;
+import org.catalogueoflife.editor.name.ReferenceLinks;
 import org.catalogueoflife.editor.name.ReferenceMapper;
 import org.catalogueoflife.editor.name.Status;
+import org.catalogueoflife.editor.name.SynAccLink;
+import org.catalogueoflife.editor.name.SynonymAcceptedMapper;
+import org.catalogueoflife.editor.name.UsageLinks;
 import org.catalogueoflife.editor.project.ProjectService;
 import org.catalogueoflife.editor.project.Role;
 import org.catalogueoflife.editor.tree.TreeMapper;
@@ -40,10 +48,18 @@ public class MergeRecordsService {
   private final ApplicationEventPublisher events;
   private final IssueMapper issues;
   private final LockMapper locks;
+  private final SynonymAcceptedMapper synonymAccepted;
+  private final UsageLinks usageLinks;
+  private final ReferenceLinks referenceLinks;
+  private final ChildRecords childRecords;
+  private final NameRelationMapper relations;
+  private final NameRelationService relationService;
 
   public MergeRecordsService(MergeRecordsMapper merge, NameUsageMapper usages, ReferenceMapper references,
       ProjectService projects, TreeMapper tree, AuditService audit, ApplicationEventPublisher events,
-      IssueMapper issues, LockMapper locks) {
+      IssueMapper issues, LockMapper locks, SynonymAcceptedMapper synonymAccepted, UsageLinks usageLinks,
+      ReferenceLinks referenceLinks, ChildRecords childRecords, NameRelationMapper relations,
+      NameRelationService relationService) {
     this.merge = merge;
     this.usages = usages;
     this.references = references;
@@ -53,6 +69,12 @@ public class MergeRecordsService {
     this.events = events;
     this.issues = issues;
     this.locks = locks;
+    this.synonymAccepted = synonymAccepted;
+    this.usageLinks = usageLinks;
+    this.referenceLinks = referenceLinks;
+    this.childRecords = childRecords;
+    this.relations = relations;
+    this.relationService = relationService;
   }
 
   public List<UsageMergeCandidate> previewUsages(int userId, int projectId, List<Integer> ids) {
@@ -105,6 +127,11 @@ public class MergeRecordsService {
       }
       if (childCount(projectId, d) > 0) survivorReceivesChildren = true;
       if (synonymCount(projectId, d) > 0) survivorReceivesSynonyms = true;
+      if (!isTaxon(survivor) && isTaxon(du) && hasTaxonData(du)) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "a synonym can't take over the vernacular"
+            + " names, distributions, media, estimates or biology of " + du.getScientificName()
+            + ": keep that name as the survivor instead");
+      }
     }
     if ((survivorReceivesChildren || survivorReceivesSynonyms) && survivor.getStatus() != Status.ACCEPTED) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -114,17 +141,29 @@ public class MergeRecordsService {
     for (int d : mergedIds) {
       NameUsage du = usages.findByIdInProject(projectId, d);
       // repoint EVERY fk before deleting (SET NULL / CASCADE would otherwise lose the links)
-      usages.reparentChildren(projectId, d, survivorId, userId);
+      usageLinks.moveChildren(userId, projectId, d, survivorId);
+      childRecords.logMoved(userId, projectId, d, survivorId);
+      List<SynAccLink> linksBefore = synonymAccepted.findLinksOfAny(projectId, List.of(d, survivorId));
       merge.deleteSynonymCollisions(projectId, d, survivorId);
       merge.repointSynonymId(projectId, d, survivorId);
       merge.deleteAcceptedCollisions(projectId, d, survivorId);
       merge.repointAcceptedId(projectId, d, survivorId);
       merge.dropSynonymSelfLinks(projectId);
+      List<SynAccLink> linksAfter = synonymAccepted.findLinksOfAny(projectId, List.of(d, survivorId));
+      usageLinks.log(userId, projectId, Operation.DELETE,
+          linksBefore.stream().filter(l -> !linksAfter.contains(l)).toList());
+      usageLinks.log(userId, projectId, Operation.CREATE,
+          linksAfter.stream().filter(l -> !linksBefore.contains(l)).toList());
+      merge.repointGenus(projectId, d, survivorId);
+      merge.copyDiscussionLinks(projectId, d, survivorId);
       merge.dropTaxonInfoIfSurvivorHas(projectId, d, survivorId);
       merge.repointTaxonInfo(projectId, d, survivorId);
       merge.repointRelationUsage(projectId, d, survivorId);
       merge.repointRelationRelated(projectId, d, survivorId);
-      merge.dropSelfRelations(projectId);
+      // A relation between the two would now relate the survivor to itself.
+      for (NameRelationResponse r : relations.findByUsage(projectId, survivorId)) {
+        if (survivorId.equals(r.relatedUsageId())) relationService.deleteWithAudit(userId, projectId, r);
+      }
       merge.repointVernacular(projectId, d, survivorId);
       merge.repointDistribution(projectId, d, survivorId);
       merge.repointMedia(projectId, d, survivorId);
@@ -196,6 +235,7 @@ public class MergeRecordsService {
       if (ref == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "reference not in project: " + d);
       citerIds.addAll(usages.findIdsByPublishedInReference(projectId, d));
       citerIds.addAll(usages.findUsageIdsCitingReference(projectId, d));
+      referenceLinks.logRelinked(userId, projectId, d, survivorId);
       merge.repointPublishedIn(projectId, d, survivorId);
       merge.repointReferenceArray(projectId, d, survivorId);
       merge.dedupReferenceArray(projectId, survivorId);
@@ -222,6 +262,15 @@ public class MergeRecordsService {
       events.publishEvent(ValidationEvent.forUsage(projectId, usageId));
     }
     return new MergeResult(survivorId, mergedIds.size());
+  }
+
+  private static boolean isTaxon(NameUsage u) {
+    return u.getStatus() == Status.ACCEPTED || u.getStatus() == Status.UNASSESSED;
+  }
+
+  private boolean hasTaxonData(NameUsage u) {
+    return u.getExtinct() != null || u.getEnvironment() != null || u.getTemporalRangeStart() != null
+        || u.getTemporalRangeEnd() != null || childRecords.hasTaxonRecords(u.getProjectId(), u.getId());
   }
 
   private int childCount(int projectId, int id) {
