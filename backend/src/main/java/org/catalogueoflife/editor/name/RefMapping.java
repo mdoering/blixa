@@ -3,8 +3,11 @@ package org.catalogueoflife.editor.name;
 import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import life.catalogue.api.model.CSLType;
 import life.catalogue.api.model.CslName;
 import org.catalogueoflife.editor.name.dto.CreateReferenceRequest;
@@ -45,8 +48,8 @@ public final class RefMapping {
 
   public static CreateReferenceRequest fromCrossref(JsonNode message) {
     String title = text(message.path("title").path(0));
-    String author = crossrefNames(message.path("author"));
-    String editor = crossrefNames(message.path("editor"));
+    List<CslName> author = jsonNames(message.path("author"));
+    List<CslName> editor = jsonNames(message.path("editor"));
     String container = text(message.path("container-title").path(0));
     String year = crossrefYear(message.path("issued"));
     String volume = text(message.path("volume"));
@@ -60,7 +63,7 @@ public final class RefMapping {
     String type = crossrefType(text(message.path("type")));
     String accessed = crossrefDate(message.path("accessed"));
     String citation = citation(author, year, title, container, volume, issue, page);
-    return new CreateReferenceRequest(citation, false, type, parseNames(author), parseNames(editor),
+    return new CreateReferenceRequest(citation, false, type, author, editor,
         title, null, container, null, year, volume, issue, page, publisher, doi, isbn, issn, link,
         accessed, null);
   }
@@ -81,32 +84,39 @@ public final class RefMapping {
       }
       JsonNode scoreNode = it.path("score");
       Double score = scoreNode.isNumber() ? scoreNode.asDouble() : null;
-      out.add(new DoiCandidate(doi, text(it.path("title").path(0)), crossrefNames(it.path("author")),
+      out.add(new DoiCandidate(doi, text(it.path("title").path(0)), joinNames(jsonNames(it.path("author"))),
           text(it.path("container-title").path(0)), crossrefYear(it.path("issued")), score));
     }
     return out;
   }
 
-  private static String crossrefNames(JsonNode arr) {
-    if (arr == null || !arr.isArray() || arr.isEmpty()) {
+  // A Crossref or CSL-JSON name array. Institutions come as `name` (Crossref) or `literal` (CSL).
+  private static List<CslName> jsonNames(JsonNode arr) {
+    if (arr == null || !arr.isArray()) {
       return null;
     }
-    List<String> names = new ArrayList<>();
+    List<CslName> names = new ArrayList<>();
     for (JsonNode a : arr) {
       String family = text(a.path("family"));
       String given = text(a.path("given"));
-      if (family != null && given != null) {
-        names.add(family + ", " + given);
-      } else if (family != null) {
-        names.add(family);
-      } else {
-        String literal = text(a.path("name"));
-        if (literal != null) {
-          names.add(literal);
-        }
+      String literal = text(a.path("literal")) != null ? text(a.path("literal")) : text(a.path("name"));
+      if (family != null) {
+        CslName n = new CslName(given, family);
+        n.setNonDroppingParticle(text(a.path("non-dropping-particle")));
+        n.setDroppingParticle(text(a.path("dropping-particle")));
+        n.setSuffix(text(a.path("suffix")));
+        names.add(n);
+      } else if (literal != null || given != null) {
+        names.add(literalName(literal != null ? literal : given));
       }
     }
-    return names.isEmpty() ? null : String.join("; ", names);
+    return names.isEmpty() ? null : names;
+  }
+
+  private static CslName literalName(String literal) {
+    CslName n = new CslName();
+    n.setLiteral(literal);
+    return n;
   }
 
   private static String crossrefYear(JsonNode issued) {
@@ -190,8 +200,8 @@ public final class RefMapping {
   private static CreateReferenceRequest cslJsonEntry(JsonNode obj) {
     String title = cslText(obj.path("title"));
     String titleShort = cslText(obj.path("title-short"));
-    String author = cslNames(obj.path("author"));
-    String editor = cslNames(obj.path("editor"));
+    List<CslName> author = jsonNames(obj.path("author"));
+    List<CslName> editor = jsonNames(obj.path("editor"));
     String container = cslText(obj.path("container-title"));
     String containerShort = cslText(obj.path("container-title-short"));
     String year = cslYear(obj.path("issued"));
@@ -206,7 +216,7 @@ public final class RefMapping {
     String type = canonicalCslType(text(obj.path("type")));
     String accessed = crossrefDate(obj.path("accessed"));
     String citation = citation(author, year, title, container, volume, issue, page);
-    return new CreateReferenceRequest(citation, false, type, parseNames(author), parseNames(editor),
+    return new CreateReferenceRequest(citation, false, type, author, editor,
         title, titleShort, container, containerShort, year, volume, issue, page, publisher, doi, isbn,
         issn, link, accessed, null);
   }
@@ -218,34 +228,6 @@ public final class RefMapping {
       return null;
     }
     return n.isArray() ? text(n.path(0)) : text(n);
-  }
-
-  // CSL name array -> "; "-joined "Family, Given" (parseNames splits it back into CslName). Handles
-  // the CSL `literal` field for institutional/single-string names (and tolerates a Crossref-style
-  // `name`), mirroring crossrefNames otherwise.
-  private static String cslNames(JsonNode arr) {
-    if (arr == null || !arr.isArray() || arr.isEmpty()) {
-      return null;
-    }
-    List<String> names = new ArrayList<>();
-    for (JsonNode a : arr) {
-      String family = text(a.path("family"));
-      String given = text(a.path("given"));
-      if (family != null && given != null) {
-        names.add(family + ", " + given);
-      } else if (family != null) {
-        names.add(family);
-      } else {
-        String literal = text(a.path("literal"));
-        if (literal == null) {
-          literal = text(a.path("name"));
-        }
-        if (literal != null) {
-          names.add(literal);
-        }
-      }
-    }
-    return names.isEmpty() ? null : String.join("; ", names);
   }
 
   // CSL `issued` -> a 4-digit year: prefer the date-parts triple's year, else the first 4-digit run
@@ -273,8 +255,8 @@ public final class RefMapping {
   // DOIs commonly aren't).
   public static CreateReferenceRequest fromDatacite(JsonNode attributes) {
     String title = text(attributes.path("titles").path(0).path("title"));
-    String author = dataciteNames(attributes.path("creators"), null);
-    String editor = dataciteNames(attributes.path("contributors"), "Editor");
+    List<CslName> author = dataciteNames(attributes.path("creators"), null);
+    List<CslName> editor = dataciteNames(attributes.path("contributors"), "Editor");
     String year = dataciteYear(attributes.path("publicationYear"));
     String publisher = dataciteText(attributes.path("publisher"));
     JsonNode container = attributes.path("container");
@@ -286,36 +268,33 @@ public final class RefMapping {
     String link = text(attributes.path("url"));
     String type = dataciteType(dataciteText(attributes.path("types").path("resourceTypeGeneral")));
     String citation = citation(author, year, title, containerTitle, volume, issue, page);
-    return new CreateReferenceRequest(citation, false, type, parseNames(author), parseNames(editor),
+    return new CreateReferenceRequest(citation, false, type, author, editor,
         title, null, containerTitle, null, year, volume, issue, page, publisher, doi, null, null, link,
         null, null);
   }
 
-  // DataCite creators/contributors: each entry prefers the already-formatted "name" (typically
-  // "Family, Given"), falling back to familyName/givenName when name is absent. When
+  // DataCite creators/contributors: familyName/givenName, else "name" (typically "Family, Given"). When
   // contributorType is non-null, only entries whose contributorType matches are included (e.g.
   // "Editor" for the editor field) -- creators (the author field) pass null to take everyone.
-  private static String dataciteNames(JsonNode arr, String contributorType) {
+  private static List<CslName> dataciteNames(JsonNode arr, String contributorType) {
     if (arr == null || !arr.isArray() || arr.isEmpty()) {
       return null;
     }
-    List<String> names = new ArrayList<>();
+    List<CslName> names = new ArrayList<>();
     for (JsonNode a : arr) {
       if (contributorType != null
           && !contributorType.equalsIgnoreCase(text(a.path("contributorType")))) {
         continue;
       }
+      String family = text(a.path("familyName"));
       String name = text(a.path("name"));
-      if (name == null) {
-        String family = text(a.path("familyName"));
-        String given = text(a.path("givenName"));
-        name = (family != null && given != null) ? family + ", " + given : family;
-      }
-      if (name != null) {
-        names.add(name);
+      if (family != null) {
+        names.add(new CslName(text(a.path("givenName")), family));
+      } else if (name != null) {
+        names.add(parseName(name));
       }
     }
-    return names.isEmpty() ? null : String.join("; ", names);
+    return names.isEmpty() ? null : names;
   }
 
   // publicationYear is a JSON number in the DataCite API, not a string.
@@ -373,19 +352,19 @@ public final class RefMapping {
     }
     List<CreateReferenceRequest> out = new ArrayList<>();
     for (BibTeXEntry e : db.getEntries().values()) {
-      String author = names(field(e, "author"));
-      String editor = names(field(e, "editor"));
+      List<CslName> author = bibtexNames(rawField(e, "author"));
+      List<CslName> editor = bibtexNames(rawField(e, "editor"));
       String title = field(e, "title");
       String container = field(e, "journal") != null ? field(e, "journal") : field(e, "booktitle");
       String year = field(e, "year");
       String volume = field(e, "volume");
       String issue = field(e, "number");
-      String page = field(e, "pages");
+      String page = pageRange(field(e, "pages"));
       String type = bibtexType(e.getType() == null ? null : e.getType().getValue());
       String citation = citation(author, year, title, container, volume, issue, page);
-      out.add(new CreateReferenceRequest(citation, false, type, parseNames(author), parseNames(editor),
-          title, null, container, null, year, volume, issue, page, field(e, "publisher"), field(e, "doi"),
-          field(e, "isbn"), field(e, "issn"), field(e, "url"), field(e, "urldate"), null));
+      out.add(new CreateReferenceRequest(citation, false, type, author, editor,
+          title, null, container, null, year, volume, issue, page, field(e, "publisher"), verbatim(e, "doi"),
+          field(e, "isbn"), field(e, "issn"), verbatim(e, "url"), field(e, "urldate"), null));
     }
     if (out.isEmpty()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "no BibTeX entries found");
@@ -414,34 +393,131 @@ public final class RefMapping {
   }
 
   private static String field(BibTeXEntry e, String key) {
-    Value v = e.getField(new Key(key));
-    if (v == null) {
-      return null;
-    }
-    String s = v.toUserString();
-    if (s == null) {
-      return null;
-    }
-    s = s.replaceAll("\\s+", " ").trim();
-    // jbibtex's toUserString() only strips the outer field delimiter; LaTeX grouping braces used
-    // to protect capitalization (e.g. "{{Bánki}, {Olaf} and ...}") survive into the value. Strip
-    // them here so they don't leak into stored author/title/etc.
-    s = s.replace("{", "").replace("}", "").trim();
-    return s.isEmpty() ? null : s;
-  }
-
-  // BibTeX author/editor lists are " and "-separated; the editor stores a single "; "-joined string.
-  private static String names(String raw) {
+    String raw = rawField(e, key);
     if (raw == null) {
       return null;
     }
-    return String.join("; ", raw.split("(?i)\\s+and\\s+"));
+    String s = LatexText.decode(raw);
+    return s.isEmpty() ? null : s;
+  }
+
+  // URLs and DOIs: only escapes and braces go; "~" and "--" belong to them.
+  private static String verbatim(BibTeXEntry e, String key) {
+    String raw = rawField(e, key);
+    if (raw == null) {
+      return null;
+    }
+    String s = raw.replaceFirst("^\\s*\\\\url\\s*", "").replaceAll("[{}\\\\]", "").trim();
+    return s.isEmpty() ? null : s;
+  }
+
+  private static String rawField(BibTeXEntry e, String key) {
+    Value v = e.getField(new Key(key));
+    return v == null ? null : v.toUserString();
+  }
+
+  // BibTeX separates names with "and", and writes each as "First von Last", "von Last, First" or
+  // "von Last, Jr, First". Braces keep a part together, and a name wholly in braces, such as
+  // {World Flora Online}, is an institution. "and others" means et al.
+  private static List<CslName> bibtexNames(String raw) {
+    if (raw == null || raw.isBlank()) {
+      return null;
+    }
+    List<CslName> names = new ArrayList<>();
+    for (String name : splitOutsideBraces(raw.trim(), BIBTEX_AND)) {
+      if (name.equalsIgnoreCase("others")) {
+        names.add(literalName("et al."));
+      } else if (isOneGroup(name)) {
+        names.add(literalName(LatexText.decode(name)));
+      } else {
+        names.add(bibtexName(name));
+      }
+    }
+    names.removeIf(n -> isBlank(n.getFamily()) && isBlank(n.getLiteral()));
+    return names.isEmpty() ? null : names;
+  }
+
+  private static CslName bibtexName(String name) {
+    List<String> parts = splitOutsideBraces(name, COMMA).stream().map(LatexText::decode).toList();
+    if (parts.size() > 1) {
+      CslName n = new CslName(blankToNull(parts.getLast()), parts.getFirst());
+      if (parts.size() > 2) {
+        n.setSuffix(blankToNull(parts.get(1)));
+      }
+      return n;
+    }
+    // First von Last: the family name starts at the first lower-case word ("van der Hoeven"), else it is
+    // the last word.
+    List<String> words = splitOutsideBraces(name, SPACE).stream().map(LatexText::decode)
+        .filter(w -> !w.isEmpty()).toList();
+    int family = words.size() - 1;
+    for (int i = 0; i < family; i++) {
+      if (Character.isLowerCase(words.get(i).charAt(0))) {
+        family = i;
+      }
+    }
+    if (family < 1) {
+      return family < 0 ? new CslName() : new CslName(null, String.join(" ", words));
+    }
+    return new CslName(String.join(" ", words.subList(0, family)),
+        String.join(" ", words.subList(family, words.size())));
+  }
+
+  private static final Pattern BIBTEX_AND = Pattern.compile("\\s+and\\s+", Pattern.CASE_INSENSITIVE);
+  private static final Pattern COMMA = Pattern.compile(",");
+  private static final Pattern SPACE = Pattern.compile("[\\s~]+");
+
+  private static List<String> splitOutsideBraces(String s, Pattern separator) {
+    List<String> parts = new ArrayList<>();
+    Matcher m = separator.matcher(s);
+    int start = 0;
+    int depth = 0;
+    int pos = 0;
+    while (pos < s.length()) {
+      char c = s.charAt(pos);
+      if (c == '\\') {
+        pos += 2; // an escaped character or a command, such as \{ or \~
+        continue;
+      }
+      depth += c == '{' ? 1 : c == '}' ? -1 : 0;
+      if (depth == 0 && m.region(pos, s.length()).lookingAt()) {
+        parts.add(s.substring(start, pos).trim());
+        start = pos = m.end();
+      } else {
+        pos++;
+      }
+    }
+    parts.add(s.substring(start).trim());
+    return parts;
+  }
+
+  private static boolean isOneGroup(String s) {
+    if (!s.startsWith("{")) {
+      return false;
+    }
+    int depth = 0;
+    for (int i = 0; i < s.length(); i++) {
+      depth += s.charAt(i) == '{' ? 1 : s.charAt(i) == '}' ? -1 : 0;
+      if (depth == 0) {
+        return i == s.length() - 1;
+      }
+    }
+    return false;
+  }
+
+  private static boolean isBlank(String s) {
+    return s == null || s.isBlank();
+  }
+
+  private static String blankToNull(String s) {
+    return isBlank(s) ? null : s;
   }
 
   // --- RIS (Zotero/EndNote/Mendeley export) ---
 
-  // A tagged RIS line: a 2-char tag, two spaces, a hyphen, a space, then the (possibly empty) value.
-  private static final Pattern RIS_LINE = Pattern.compile("^([A-Z0-9]{2})  - (.*)$");
+  // A tagged RIS line: a 2-char tag, two spaces, a hyphen, then a space and the value. Many files have
+  // no space after the hyphen of an empty value, above all in the "ER  -" that ends each record.
+  private static final Pattern RIS_LINE = Pattern.compile("^([A-Z0-9]{2})  -(?: (.*))?$");
 
   public static List<CreateReferenceRequest> fromRis(String ris) {
     if (ris == null || ris.isBlank()) {
@@ -452,7 +528,7 @@ public final class RefMapping {
     // (rather than grouped per tag) so that e.g. a record mixing AU and A1 lines still joins its
     // authors in document order rather than all-AU-then-all-A1.
     List<String[]> record = null;
-    for (String line : ris.split("\r\n|\r|\n")) {
+    for (String line : ris.replace("\uFEFF", "").split("\r\n|\r|\n")) {
       if (line.isBlank()) {
         continue;
       }
@@ -461,8 +537,11 @@ public final class RefMapping {
         continue; // stray/unrecognized line outside the TY..ER shape: ignore
       }
       String tag = m.group(1);
-      String value = m.group(2).trim();
+      String value = m.group(2) == null ? "" : m.group(2).trim();
       if (tag.equals("TY")) {
+        if (record != null) {
+          out.add(risRecordToRequest(record)); // the record before lacks its ER
+        }
         record = new ArrayList<>();
         record.add(new String[] {tag, value});
       } else if (tag.equals("ER")) {
@@ -474,6 +553,9 @@ public final class RefMapping {
         record.add(new String[] {tag, value});
       } // a tag line before the first TY (no open record yet): ignore
     }
+    if (record != null) {
+      out.add(risRecordToRequest(record)); // the last record lacks its ER
+    }
     if (out.isEmpty()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "no RIS entries found");
     }
@@ -482,8 +564,8 @@ public final class RefMapping {
 
   private static CreateReferenceRequest risRecordToRequest(List<String[]> tags) {
     String type = risType(risFirst(tags, "TY"));
-    String author = risJoin(tags, "AU", "A1");
-    String editor = risJoin(tags, "A2", "ED");
+    List<CslName> author = risNames(tags, "AU", "A1");
+    List<CslName> editor = risNames(tags, "A2", "ED");
     String title = risFirst(tags, "TI", "T1");
     String container = risFirst(tags, "T2", "JO", "JF", "JA");
     String year = risYear(risFirst(tags, "PY", "Y1"));
@@ -503,7 +585,7 @@ public final class RefMapping {
     String id = risFirst(tags, "ID");
     String remarks = id == null ? null : "ris:" + id;
     String citation = citation(author, year, title, container, volume, issue, page);
-    return new CreateReferenceRequest(citation, false, type, parseNames(author), parseNames(editor),
+    return new CreateReferenceRequest(citation, false, type, author, editor,
         title, null, container, null, year, volume, issue, page, publisher, doi, isbn, issn, link, null,
         remarks);
   }
@@ -539,6 +621,11 @@ public final class RefMapping {
     return year.isBlank() ? null : year;
   }
 
+  // BibTeX writes a range with "--"; the other sources use a plain hyphen.
+  private static String pageRange(String pages) {
+    return pages == null ? null : pages.replaceAll("\\s*–\\s*", "-");
+  }
+
   // Joins a first/last page pair as "first-last" (or just "first" when there's no last). Shared by
   // RIS (SP/EP tags) and DataCite (container.firstPage/lastPage).
   private static String joinPage(String first, String last) {
@@ -571,16 +658,11 @@ public final class RefMapping {
     return null;
   }
 
-  // All values among the given tag names (e.g. AU and A1 both feed "author"), in document order,
-  // "; "-joined.
-  private static String risJoin(List<String[]> tags, String... tagNames) {
-    List<String> values = new ArrayList<>();
-    for (String[] pair : tags) {
-      if (contains(tagNames, pair[0])) {
-        values.add(pair[1]);
-      }
-    }
-    return values.isEmpty() ? null : String.join("; ", values);
+  // The names in all the given tags (e.g. AU and A1 both hold authors), in document order.
+  private static List<CslName> risNames(List<String[]> tags, String... tagNames) {
+    List<CslName> names = tags.stream().filter(t -> contains(tagNames, t[0]) && !t[1].isBlank())
+        .map(t -> parseName(t[1])).toList();
+    return names.isEmpty() ? null : names;
   }
 
   private static boolean contains(String[] tagNames, String tag) {
@@ -610,8 +692,7 @@ public final class RefMapping {
     return type == null ? null : type.toString();
   }
 
-  // Splits a "; "-joined name string -- the shape crossrefNames/dataciteNames/names/risJoin above
-  // all build, and also the shape CLB's CslName.toColdpString(CslName[]) emits for ColDP's own
+  // Splits a "; "-joined name string -- the shape CLB's CslName.toColdpString(CslName[]) emits for ColDP's own
   // author/editor columns (see ImportRunService.loadReferences, which reuses this same helper) --
   // into structured CslName entries. An entry containing a comma splits into family (before the
   // first comma) / given (after, trimmed) -- CSL's own "family, given" convention, the inverse of
@@ -630,25 +711,35 @@ public final class RefMapping {
       if (entry.isEmpty()) {
         continue;
       }
-      int comma = entry.indexOf(',');
-      if (comma >= 0) {
-        String family = entry.substring(0, comma).trim();
-        String given = entry.substring(comma + 1).trim();
-        names.add(new CslName(given.isEmpty() ? null : given, family));
-      } else {
-        CslName n = new CslName();
-        n.setLiteral(entry);
-        names.add(n);
-      }
+      names.add(parseName(entry));
     }
     return names.isEmpty() ? null : names;
   }
 
-  private static String citation(String author, String year, String title, String container,
+  private static CslName parseName(String entry) {
+    int comma = entry.indexOf(',');
+    if (comma < 0) {
+      return literalName(entry.trim());
+    }
+    return new CslName(blankToNull(entry.substring(comma + 1).trim()), entry.substring(0, comma).trim());
+  }
+
+  private static String joinNames(List<CslName> names) {
+    if (names == null) {
+      return null;
+    }
+    return names.stream().map(n -> n.getLiteral() != null ? n.getLiteral()
+        : Stream.of(Stream.of(n.getDroppingParticle(), n.getNonDroppingParticle(), n.getFamily())
+                .filter(Objects::nonNull).collect(Collectors.joining(" ")), n.getGiven(), n.getSuffix())
+            .filter(Objects::nonNull).collect(Collectors.joining(", ")))
+        .collect(Collectors.joining("; "));
+  }
+
+  private static String citation(List<CslName> author, String year, String title, String container,
       String volume, String issue, String page) {
     StringBuilder sb = new StringBuilder();
     if (author != null) {
-      sb.append(author).append(' ');
+      sb.append(joinNames(author)).append(' ');
     }
     if (year != null) {
       sb.append('(').append(year).append("). ");

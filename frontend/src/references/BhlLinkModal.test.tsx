@@ -40,6 +40,6 @@ test('searches BHL and links a picked item to the reference', async () => {
   expect(await screen.findByText('Species Plantarum')).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole('button', { name: 'Link' }));
-  await waitFor(() => expect(onLinked).toHaveBeenCalledWith(42));
+  await waitFor(() => expect(onLinked).toHaveBeenCalledWith(expect.objectContaining({ bhlItemId: 42 })));
   expect(linkedUrl).toContain('/references/5/bhl-item/42');
 });

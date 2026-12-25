@@ -160,6 +160,21 @@ test('?ref= for a deleted reference (404) fails gracefully -- no form, no crash'
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
 
+test('a viewer following ?ref= sees the reference read-only, and closing it drops the parameter', async () => {
+  mockProject('viewer');
+  server.use(
+    http.get('/api/projects/3/references/2', () =>
+      HttpResponse.json({ id: 2, title: 'On the Origin of Species', author: [], version: 0 }),
+    ),
+  );
+  renderPage('/projects/3/references?ref=2');
+  const dialog = await screen.findByRole('dialog');
+  expect(await within(dialog).findByDisplayValue('On the Origin of Species')).toBeDisabled();
+  expect(within(dialog).queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  await userEvent.click(within(dialog).getByText('Close'));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+});
+
 test('a viewer sees no editing controls', async () => {
   mockProject('viewer');
   renderPage();

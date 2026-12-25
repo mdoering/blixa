@@ -51,6 +51,6 @@ export function setReferenceBhlItem(pid: number, refId: number, itemId: number):
   });
 }
 
-export function clearReferenceBhlItem(pid: number, refId: number): Promise<void> {
-  return api<void>(`/api/projects/${pid}/references/${refId}/bhl-item`, { method: 'DELETE' });
+export function clearReferenceBhlItem(pid: number, refId: number): Promise<Reference> {
+  return api<Reference>(`/api/projects/${pid}/references/${refId}/bhl-item`, { method: 'DELETE' });
 }

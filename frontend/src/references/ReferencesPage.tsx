@@ -76,21 +76,36 @@ export default function ReferencesPage() {
     null,
   );
 
-  // Deep-link support: ?ref=<id> (e.g. from the History page) opens that reference's edit form,
-  // even if it isn't on the current filtered/paginated table page. Mirrors NameSearchPage's
-  // ?usage= handling. If the reference no longer exists (deleted), the fetch 404s and the query
-  // simply stays without data -- no form opens, no crash.
-  const [searchParams] = useSearchParams();
+  // Deep-link support: ?ref=<id> (e.g. from the History page) opens that reference, even if it isn't
+  // on the current table page. If it was deleted, the fetch 404s and nothing opens. It waits for the
+  // fetch, never opening a cached copy that may be out of date, and closing the form drops the
+  // parameter, so that a later refetch doesn't open it again.
+  const [searchParams, setSearchParams] = useSearchParams();
   const refParam = searchParams.get('ref');
-  const { data: linkedReference } = useQuery({
+  const { data: linkedReference, isFetchedAfterMount } = useQuery({
     queryKey: ['reference', pid, refParam],
     queryFn: () => getReference(pid, Number(refParam)),
     enabled: !!refParam,
+    refetchOnMount: 'always',
     retry: false,
   });
   useEffect(() => {
-    if (linkedReference) setForm({ reference: linkedReference });
-  }, [linkedReference]);
+    if (linkedReference && isFetchedAfterMount) {
+      setForm((open) => open ?? { reference: linkedReference });
+    }
+  }, [linkedReference, isFetchedAfterMount]);
+  const closeForm = () => {
+    setForm(null);
+    if (refParam) {
+      setSearchParams(
+        (prev) => {
+          prev.delete('ref');
+          return prev;
+        },
+        { replace: true },
+      );
+    }
+  };
 
   const [importDoi, setImportDoi] = useState(false);
   const [importRefs, setImportRefs] = useState(false);
@@ -247,7 +262,7 @@ export default function ReferencesPage() {
         </Table.Thead>
         <Table.Tbody>
           {rows.map((r) => (
-            <Table.Tr key={r.id} style={{ cursor: canEdit ? 'pointer' : 'default' }}>
+            <Table.Tr key={r.id} style={{ cursor: 'pointer' }}>
               {canEdit && (
                 <Table.Td onClick={(e) => e.stopPropagation()}>
                   <Checkbox
@@ -257,16 +272,16 @@ export default function ReferencesPage() {
                   />
                 </Table.Td>
               )}
-              <Table.Td onClick={() => canEdit && setForm({ reference: r })}>
+              <Table.Td onClick={() => setForm({ reference: r })}>
                 <Text size="sm">{authorsToString(r.author) || '—'}</Text>
               </Table.Td>
-              <Table.Td onClick={() => canEdit && setForm({ reference: r })}>
+              <Table.Td onClick={() => setForm({ reference: r })}>
                 <Text size="sm">{r.issued ?? '—'}</Text>
               </Table.Td>
-              <Table.Td onClick={() => canEdit && setForm({ reference: r })}>
+              <Table.Td onClick={() => setForm({ reference: r })}>
                 <Text size="sm">{r.title ?? r.citation ?? '—'}</Text>
               </Table.Td>
-              <Table.Td onClick={() => canEdit && setForm({ reference: r })}>
+              <Table.Td onClick={() => setForm({ reference: r })}>
                 <Text size="sm" c="dimmed">
                   {r.containerTitle ?? '—'}
                 </Text>
@@ -337,7 +352,8 @@ export default function ReferencesPage() {
           reference={form.reference}
           initial={form.initial}
           opened
-          onClose={() => setForm(null)}
+          readOnly={!canEdit}
+          onClose={closeForm}
         />
       )}
       <ImportDoiModal

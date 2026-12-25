@@ -27,7 +27,7 @@ class RefMappingCslJsonTest {
           "container-title": "Journal of Botany",
           "container-title-short": "J. Bot.",
           "author": [
-            {"family": "Smith", "given": "Jane"},
+            {"family": "Smith", "given": "Jane", "suffix": "Jr", "non-dropping-particle": "van"},
             {"literal": "World Flora Online"}
           ],
           "editor": [{"family": "Doe", "given": "John"}],
@@ -54,6 +54,8 @@ class RefMappingCslJsonTest {
     assertThat(r.author()).hasSize(2);
     assertThat(r.author().get(0).getFamily()).isEqualTo("Smith");
     assertThat(r.author().get(0).getGiven()).isEqualTo("Jane");
+    assertThat(r.author().get(0).getNonDroppingParticle()).isEqualTo("van");
+    assertThat(r.author().get(0).getSuffix()).isEqualTo("Jr");
     // an institutional author (CSL `literal`) becomes a literal CslName, not a guessed family
     assertThat(r.author().get(1).getLiteral()).isEqualTo("World Flora Online");
     assertThat(r.editor().get(0).getFamily()).isEqualTo("Doe");

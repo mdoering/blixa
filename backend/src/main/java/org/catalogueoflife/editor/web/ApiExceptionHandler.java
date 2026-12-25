@@ -2,6 +2,9 @@ package org.catalogueoflife.editor.web;
 
 import java.util.Map;
 import org.catalogueoflife.editor.discussion.ObjectiveNotOpenException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
@@ -14,6 +17,8 @@ import org.springframework.web.server.ResponseStatusException;
 @RestControllerAdvice
 public class ApiExceptionHandler {
 
+  private static final Logger LOG = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
   @ExceptionHandler(ResponseStatusException.class)
   public ResponseEntity<Map<String, Object>> handle(ResponseStatusException ex) {
     return ResponseEntity.status(ex.getStatusCode())
@@ -24,6 +29,15 @@ public class ApiExceptionHandler {
   public ResponseEntity<Map<String, Object>> handleClosedObjective(ObjectiveNotOpenException ex) {
     return ResponseEntity.status(ex.getStatusCode())
         .body(Map.of("error", ex.getReason(), "code", ObjectiveNotOpenException.CODE));
+  }
+
+  // The database refused the write: something it refers to was deleted, or an equal record was added,
+  // since this request checked. The message of the database names tables, so it is only logged.
+  @ExceptionHandler(DataIntegrityViolationException.class)
+  public ResponseEntity<Map<String, Object>> handleIntegrity(DataIntegrityViolationException ex) {
+    LOG.warn("Write refused by the database", ex);
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(Map.of("error", "this conflicts with other data in the project: reload and try again"));
   }
 
   @ExceptionHandler(IllegalArgumentException.class)

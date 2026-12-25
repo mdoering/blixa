@@ -79,12 +79,16 @@ EndNote.
    contents into the text box below.
 5. Click **Import**. Blixa reports how many references it imported.
 
+In BibTeX, put the name of an institution in its own braces, such as `{World Flora Online}`. Other
+names are split into family and given names, and LaTeX accents such as `{\"u}` become plain letters.
+
 References that come with a whole checklist are imported together with it. See
 [Start a checklist](/help/start-a-checklist#import-a-file).
 
 ## Edit a reference
 
-Click a row, or choose **Edit** from its **⋮** menu. The **Edit reference** form has the same
+Click a row, or choose **Edit** from its **⋮** menu. Viewers can open a reference too, but not change
+it. The **Edit reference** form has the same
 fields as a new reference, plus a few extras described below. Click **Save** when you're done.
 
 If someone else saved the reference while you had it open, Blixa says **Changed by someone else —

@@ -173,10 +173,9 @@ public class ReferenceController {
   }
 
   @DeleteMapping("/{id}/bhl-item")
-  @ResponseStatus(HttpStatus.NO_CONTENT)
-  public void clearBhlItem(@PathVariable int pid, @PathVariable int id) {
+  public ReferenceResponse clearBhlItem(@PathVariable int pid, @PathVariable int id) {
     int uid = currentUser.require().getId();
-    service.setBhlItem(uid, pid, id, null);
+    return ReferenceResponse.of(service.setBhlItem(uid, pid, id, null), pdfBaseUrl);
   }
 
   @PutMapping("/{id}")

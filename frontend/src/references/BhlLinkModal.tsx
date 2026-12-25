@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { messageFor } from '../api/client';
 import { bhlPublicationSearch, setReferenceBhlItem } from '../api/bhl';
+import type { Reference } from '../api/types';
 
 interface BhlLinkModalProps {
   pid: number;
@@ -12,7 +13,7 @@ interface BhlLinkModalProps {
   prefill?: string;
   opened: boolean;
   onClose: () => void;
-  onLinked: (itemId: number) => void;
+  onLinked: (updated: Reference) => void;
 }
 
 // Search BHL for the digitised volume (item) that matches a reference, and link it. Piece 1 of BHL
@@ -36,9 +37,9 @@ export default function BhlLinkModal({
 
   const link = useMutation({
     mutationFn: (itemId: number) => setReferenceBhlItem(pid, refId, itemId),
-    onSuccess: (_r, itemId) => {
+    onSuccess: (updated) => {
       notifications.show({ message: 'Linked BHL item' });
-      onLinked(itemId);
+      onLinked(updated);
       queryClient.invalidateQueries({ queryKey: ['references', pid] });
       onClose();
     },

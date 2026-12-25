@@ -106,7 +106,7 @@ class BhlSearchIT extends AbstractPostgresIT {
 
     // clear
     mvc.perform(delete("/api/projects/" + pid + "/references/" + refId + "/bhl-item").with(csrf()))
-        .andExpect(status().isNoContent());
+        .andExpect(status().isOk());
     mvc.perform(get("/api/projects/" + pid + "/references/" + refId))
         .andExpect(jsonPath("$.bhlItemId").isEmpty());
 

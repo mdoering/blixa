@@ -1,6 +1,6 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { renderWithProviders } from '../test/utils';
 import { server, http, HttpResponse } from '../test/server';
 import ReferenceForm from './ReferenceForm';
@@ -293,4 +293,48 @@ test('a populated field keeps its row visible even when the type would hide it',
   );
   await screen.findByDisplayValue('Systema Naturae');
   expect(screen.getByLabelText('Publisher')).toHaveValue('Acme');
+});
+
+// Attaching a PDF raises the reference's version on the server. The next save must send that version,
+// unless someone else changed the reference in between.
+test.each([
+  { attached: 1, expected: 1 },
+  { attached: 4, expected: 0 },
+])('saving after attaching a PDF (version $attached) sends version $expected', async ({ attached, expected }) => {
+  let saved: { version?: number } = {};
+  server.use(
+    http.post('/api/projects/3/references/1/pdf', () =>
+      HttpResponse.json(makeReference({ pdfUrl: '/pdf/1-paper.pdf', version: attached })),
+    ),
+    http.put('/api/projects/3/references/1', async ({ request }) => {
+      saved = (await request.json()) as { version?: number };
+      return HttpResponse.json(makeReference({ version: attached + 1 }));
+    }),
+  );
+  const onClose = vi.fn();
+  renderWithProviders(<ReferenceForm pid={3} reference={makeReference()} opened onClose={onClose} />);
+  await userEvent.upload(fileInput(), makePdfFile());
+  await userEvent.click(screen.getByRole('button', { name: 'Attach' }));
+  await screen.findByRole('link', { name: 'View PDF' });
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(saved.version).toBe(expected);
+});
+
+test('read-only: shows the details and the PDF link, but nothing can be changed', async () => {
+  renderWithProviders(
+    <ReferenceForm
+      pid={3}
+      reference={makeReference({ pdfUrl: '/pdf/1-paper.pdf' })}
+      opened
+      readOnly
+      onClose={() => {}}
+    />,
+  );
+  expect(await screen.findByDisplayValue('Systema Naturae')).toBeDisabled();
+  expect(screen.getByRole('link', { name: 'View PDF' })).toBeInTheDocument();
+  for (const name of ['Save', 'Remove', 'Find DOI…']) {
+    expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+  }
+  expect(screen.getAllByRole('button', { name: 'Close' }).length).toBeGreaterThan(0);
 });

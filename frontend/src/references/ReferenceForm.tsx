@@ -17,6 +17,7 @@ export interface ReferenceFormProps {
   reference: Reference | null; // edit target, or null for create
   initial?: CreateRefPayload | null; // prefill for a new reference (e.g. DOI resolution)
   opened: boolean;
+  readOnly?: boolean; // for viewers: shows everything, changes nothing
   onClose: () => void;
 }
 
@@ -125,7 +126,14 @@ function toPayload(v: FormValues): CreateRefPayload {
 }
 
 // Create/edit a reference. Also the review target of DOI resolution: `initial` pre-fills a new one.
-export default function ReferenceForm({ pid, reference, initial, opened, onClose }: ReferenceFormProps) {
+export default function ReferenceForm({
+  pid,
+  reference,
+  initial,
+  opened,
+  readOnly = false,
+  onClose,
+}: ReferenceFormProps) {
   const queryClient = useQueryClient();
   const form = useForm<FormValues>({ initialValues: EMPTY });
 
@@ -149,6 +157,13 @@ export default function ReferenceForm({ pid, reference, initial, opened, onClose
     return rows.includes(row) || ROW_FIELDS[row].some((f) => form.values[f].trim() !== '');
   };
 
+  // The version the shown values belong to, set together with them. Attaching a PDF or linking a BHL
+  // item right here raises it too, or the next save would be refused. If the version rose by more than
+  // that, someone else changed the reference: it stays, so that the save is refused.
+  const [version, setVersion] = useState(reference?.version ?? 0);
+  const followOwnChange = (updated: Reference) =>
+    setVersion((v) => (updated.version === v + 1 ? updated.version : v));
+
   // The PDF control's own state, separate from the form's text fields: pdfUrl mirrors the loaded
   // reference but is updated locally on attach/remove success (rather than only via a parent
   // refetch) so the View/Remove <-> FileInput swap happens immediately.
@@ -167,8 +182,9 @@ export default function ReferenceForm({ pid, reference, initial, opened, onClose
   });
   const clearBhl = useMutation({
     mutationFn: () => clearReferenceBhlItem(pid, reference!.id),
-    onSuccess: () => {
+    onSuccess: (updated) => {
       setBhlItemId(null);
+      followOwnChange(updated);
       queryClient.invalidateQueries({ queryKey: ['references', pid] });
     },
     onError: (e) => notifications.show({ color: 'red', message: messageFor(e, 'Failed to unlink') }),
@@ -177,6 +193,7 @@ export default function ReferenceForm({ pid, reference, initial, opened, onClose
   useEffect(() => {
     if (opened) {
       form.setValues(reference ? toValues(reference) : initial ? toValues(initial) : EMPTY);
+      setVersion(reference?.version ?? 0);
       setPdfUrl(reference?.pdfUrl ?? null);
       setPdfFile(null);
       setPdfError(null);
@@ -190,7 +207,7 @@ export default function ReferenceForm({ pid, reference, initial, opened, onClose
     mutationFn: (values: FormValues) => {
       const payload = toPayload(values);
       return reference
-        ? updateReference(pid, reference.id, { ...payload, version: reference.version })
+        ? updateReference(pid, reference.id, { ...payload, version })
         : createReference(pid, payload);
     },
     onSuccess: async () => {
@@ -215,6 +232,7 @@ export default function ReferenceForm({ pid, reference, initial, opened, onClose
       setPdfUrl(updated.pdfUrl);
       setPdfFile(null);
       setPdfError(null);
+      followOwnChange(updated);
       await queryClient.invalidateQueries({ queryKey: ['references', pid] });
       notifications.show({ message: 'PDF attached' });
     },
@@ -226,6 +244,7 @@ export default function ReferenceForm({ pid, reference, initial, opened, onClose
     onSuccess: async (updated) => {
       setPdfUrl(updated.pdfUrl);
       setPdfError(null);
+      followOwnChange(updated);
       await queryClient.invalidateQueries({ queryKey: ['references', pid] });
       notifications.show({ message: 'PDF removed' });
     },
@@ -237,205 +256,219 @@ export default function ReferenceForm({ pid, reference, initial, opened, onClose
       opened={opened}
       onClose={onClose}
       size="xl"
-      title={reference ? 'Edit reference' : 'New reference'}
+      title={readOnly ? 'Reference' : reference ? 'Edit reference' : 'New reference'}
     >
       <form onSubmit={form.onSubmit((v) => mutation.mutate(v))}>
         <Stack gap="sm">
-          <TextInput
-            label="Citation"
-            readOnly={!form.values.citationManual}
-            description={
-              !form.values.citationManual
-                ? "Generated from the fields above in the project's citation style."
-                : undefined
-            }
-            {...form.getInputProps('citation')}
-          />
-          <Checkbox
-            label="Enter citation manually"
-            {...form.getInputProps('citationManual', { type: 'checkbox' })}
-          />
-          {/* Type sits directly below the citation and drives which detail rows show (see showRow). */}
-          <Select
-            label="Type"
-            searchable
-            clearable
-            data={cslTypeData}
-            {...typeInputProps}
-            onChange={(v) => typeInputProps.onChange(v ?? '')}
-          />
-          <CslNameEditor
-            label="Author"
-            value={form.values.author}
-            onChange={(v) => form.setFieldValue('author', v)}
-          />
-          <CslNameEditor
-            label="Editor"
-            value={form.values.editor}
-            onChange={(v) => form.setFieldValue('editor', v)}
-          />
-          <SimpleGrid cols={2}>
-            <TextInput label="Title" {...form.getInputProps('title')} />
-            <TextInput
-              label="Title (short)"
-              placeholder="e.g. Sp. Pl."
-              {...form.getInputProps('titleShort')}
-            />
-          </SimpleGrid>
-          {showRow('container') && (
-            <SimpleGrid cols={2}>
-              <TextInput label="Container title" {...form.getInputProps('containerTitle')} />
-              <TextInput label="Container title (short)" {...form.getInputProps('containerTitleShort')} />
-            </SimpleGrid>
-          )}
-          {showRow('numbering') && (
-            <SimpleGrid cols={3}>
-              <TextInput label="Volume" {...form.getInputProps('volume')} />
-              <TextInput label="Issue" {...form.getInputProps('issue')} />
-              <TextInput label="Page" {...form.getInputProps('page')} />
-            </SimpleGrid>
-          )}
-          {showRow('identifiers') && (
-            <SimpleGrid cols={3}>
-              <TextInput label="Publisher" {...form.getInputProps('publisher')} />
-              <TextInput label="ISBN" {...form.getInputProps('isbn')} />
-              <TextInput label="ISSN" {...form.getInputProps('issn')} />
-            </SimpleGrid>
-          )}
-          <SimpleGrid cols={3}>
-            <TextInput label="Year" {...form.getInputProps('issued')} />
-            <Stack gap={2}>
-              <TextInput label="DOI" {...form.getInputProps('doi')} />
+          {/* a disabled fieldset disables every control in it */}
+          <fieldset disabled={readOnly} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+            <Stack gap="sm">
+              <TextInput
+                label="Citation"
+                readOnly={!form.values.citationManual}
+                description={
+                  !form.values.citationManual
+                    ? "Generated from the fields above in the project's citation style."
+                    : undefined
+                }
+                {...form.getInputProps('citation')}
+              />
+              <Checkbox
+                label="Enter citation manually"
+                {...form.getInputProps('citationManual', { type: 'checkbox' })}
+              />
+              {/* Type sits directly below the citation and drives which detail rows show (see showRow). */}
+              <Select
+                label="Type"
+                searchable
+                clearable
+                data={cslTypeData}
+                {...typeInputProps}
+                onChange={(v) => typeInputProps.onChange(v ?? '')}
+              />
+              <CslNameEditor
+                label="Author"
+                value={form.values.author}
+                onChange={(v) => form.setFieldValue('author', v)}
+              />
+              <CslNameEditor
+                label="Editor"
+                value={form.values.editor}
+                onChange={(v) => form.setFieldValue('editor', v)}
+              />
+              <SimpleGrid cols={2}>
+                <TextInput label="Title" {...form.getInputProps('title')} />
+                <TextInput
+                  label="Title (short)"
+                  placeholder="e.g. Sp. Pl."
+                  {...form.getInputProps('titleShort')}
+                />
+              </SimpleGrid>
+              {showRow('container') && (
+                <SimpleGrid cols={2}>
+                  <TextInput label="Container title" {...form.getInputProps('containerTitle')} />
+                  <TextInput label="Container title (short)" {...form.getInputProps('containerTitleShort')} />
+                </SimpleGrid>
+              )}
+              {showRow('numbering') && (
+                <SimpleGrid cols={3}>
+                  <TextInput label="Volume" {...form.getInputProps('volume')} />
+                  <TextInput label="Issue" {...form.getInputProps('issue')} />
+                  <TextInput label="Page" {...form.getInputProps('page')} />
+                </SimpleGrid>
+              )}
+              {showRow('identifiers') && (
+                <SimpleGrid cols={3}>
+                  <TextInput label="Publisher" {...form.getInputProps('publisher')} />
+                  <TextInput label="ISBN" {...form.getInputProps('isbn')} />
+                  <TextInput label="ISSN" {...form.getInputProps('issn')} />
+                </SimpleGrid>
+              )}
+              <SimpleGrid cols={3}>
+                <TextInput label="Year" {...form.getInputProps('issued')} />
+                <Stack gap={2}>
+                  <TextInput label="DOI" {...form.getInputProps('doi')} />
+                  {reference && !readOnly && (
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      style={{ alignSelf: 'flex-start' }}
+                      onClick={() => setDoiFindOpen(true)}
+                    >
+                      Find DOI…
+                    </Button>
+                  )}
+                </Stack>
+                <TextInput label="Link" {...form.getInputProps('link')} />
+              </SimpleGrid>
+              {/* PDF hosting: only meaningful for an already-saved reference -- a create form (no id
+                  yet) hides the control entirely rather than showing a disabled one. */}
+              {reference && (pdfUrl || !readOnly) && (
+                <div>
+                  <Text size="sm" fw={500} mb={4}>
+                    PDF
+                  </Text>
+                  {pdfUrl ? (
+                    <Group gap="xs">
+                      <Anchor href={pdfUrl} target="_blank" rel="noreferrer">
+                        View PDF
+                      </Anchor>
+                      {!readOnly && (
+                        <Button
+                          size="xs"
+                          variant="subtle"
+                          color="red"
+                          onClick={() => removePdf.mutate()}
+                          loading={removePdf.isPending}
+                        >
+                          Remove
+                        </Button>
+                      )}
+                    </Group>
+                  ) : (
+                    <Group align="flex-end" gap="xs">
+                      <FileInput
+                        placeholder="Select a PDF"
+                        accept="application/pdf"
+                        value={pdfFile}
+                        onChange={(f) => {
+                          setPdfFile(f);
+                          setPdfError(null);
+                        }}
+                        style={{ flex: 1 }}
+                        clearable
+                      />
+                      <Button
+                        size="xs"
+                        onClick={() => pdfFile && attachPdf.mutate(pdfFile)}
+                        disabled={!pdfFile}
+                        loading={attachPdf.isPending}
+                      >
+                        Attach
+                      </Button>
+                    </Group>
+                  )}
+                  {pdfError && (
+                    <Text c="red" size="sm">
+                      {pdfError}
+                    </Text>
+                  )}
+                </div>
+              )}
+              {/* BHL item link: only for a saved reference, and only when BHL is configured (or already
+                  linked). Piece 1 -- names citing this reference then find the exact page within it. */}
+              {reference && (bhlItemId != null || (bhlConfig?.available && !readOnly)) && (
+                <div>
+                  <Text size="sm" fw={500} mb={4}>
+                    BHL item
+                  </Text>
+                  {bhlItemId != null ? (
+                    <Group gap="xs">
+                      <Anchor
+                        href={`https://www.biodiversitylibrary.org/item/${bhlItemId}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        BHL item {bhlItemId}
+                      </Anchor>
+                      {!readOnly && (
+                        <Button
+                          size="xs"
+                          variant="subtle"
+                          color="red"
+                          onClick={() => clearBhl.mutate()}
+                          loading={clearBhl.isPending}
+                        >
+                          Unlink
+                        </Button>
+                      )}
+                    </Group>
+                  ) : (
+                    <Button size="xs" variant="light" onClick={() => setBhlOpen(true)}>
+                      Find on BHL…
+                    </Button>
+                  )}
+                </div>
+              )}
               {reference && (
-                <Button
-                  size="compact-xs"
-                  variant="subtle"
-                  style={{ alignSelf: 'flex-start' }}
-                  onClick={() => setDoiFindOpen(true)}
-                >
-                  Find DOI…
-                </Button>
+                <BhlLinkModal
+                  pid={pid}
+                  refId={reference.id}
+                  prefill={reference.citation ?? reference.title ?? ''}
+                  opened={bhlOpen}
+                  onClose={() => setBhlOpen(false)}
+                  onLinked={(updated) => {
+                    setBhlItemId(updated.bhlItemId ?? null);
+                    followOwnChange(updated);
+                  }}
+                />
               )}
+              {reference && (
+                <DoiCandidatesModal
+                  pid={pid}
+                  referenceId={reference.id}
+                  opened={doiFindOpen}
+                  onClose={() => setDoiFindOpen(false)}
+                  onPick={(doi) => form.setFieldValue('doi', doi)}
+                />
+              )}
+              <TextInput
+                label="Accessed"
+                placeholder="YYYY-MM-DD"
+                {...form.getInputProps('accessed')}
+              />
+              <Textarea label="Remarks" rows={2} {...form.getInputProps('remarks')} />
             </Stack>
-            <TextInput label="Link" {...form.getInputProps('link')} />
-          </SimpleGrid>
-          {/* PDF hosting: only meaningful for an already-saved reference -- a create form (no id
-              yet) hides the control entirely rather than showing a disabled one. */}
-          {reference && (
-            <div>
-              <Text size="sm" fw={500} mb={4}>
-                PDF
-              </Text>
-              {pdfUrl ? (
-                <Group gap="xs">
-                  <Anchor href={pdfUrl} target="_blank" rel="noreferrer">
-                    View PDF
-                  </Anchor>
-                  <Button
-                    size="xs"
-                    variant="subtle"
-                    color="red"
-                    onClick={() => removePdf.mutate()}
-                    loading={removePdf.isPending}
-                  >
-                    Remove
-                  </Button>
-                </Group>
-              ) : (
-                <Group align="flex-end" gap="xs">
-                  <FileInput
-                    placeholder="Select a PDF"
-                    accept="application/pdf"
-                    value={pdfFile}
-                    onChange={(f) => {
-                      setPdfFile(f);
-                      setPdfError(null);
-                    }}
-                    style={{ flex: 1 }}
-                    clearable
-                  />
-                  <Button
-                    size="xs"
-                    onClick={() => pdfFile && attachPdf.mutate(pdfFile)}
-                    disabled={!pdfFile}
-                    loading={attachPdf.isPending}
-                  >
-                    Attach
-                  </Button>
-                </Group>
-              )}
-              {pdfError && (
-                <Text c="red" size="sm">
-                  {pdfError}
-                </Text>
-              )}
-            </div>
-          )}
-          {/* BHL item link: only for a saved reference, and only when BHL is configured (or already
-              linked). Piece 1 -- names citing this reference then find the exact page within it. */}
-          {reference && (bhlItemId != null || bhlConfig?.available) && (
-            <div>
-              <Text size="sm" fw={500} mb={4}>
-                BHL item
-              </Text>
-              {bhlItemId != null ? (
-                <Group gap="xs">
-                  <Anchor
-                    href={`https://www.biodiversitylibrary.org/item/${bhlItemId}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    BHL item {bhlItemId}
-                  </Anchor>
-                  <Button
-                    size="xs"
-                    variant="subtle"
-                    color="red"
-                    onClick={() => clearBhl.mutate()}
-                    loading={clearBhl.isPending}
-                  >
-                    Unlink
-                  </Button>
-                </Group>
-              ) : (
-                <Button size="xs" variant="light" onClick={() => setBhlOpen(true)}>
-                  Find on BHL…
-                </Button>
-              )}
-            </div>
-          )}
-          {reference && (
-            <BhlLinkModal
-              pid={pid}
-              refId={reference.id}
-              prefill={reference.citation ?? reference.title ?? ''}
-              opened={bhlOpen}
-              onClose={() => setBhlOpen(false)}
-              onLinked={(itemId) => setBhlItemId(itemId)}
-            />
-          )}
-          {reference && (
-            <DoiCandidatesModal
-              pid={pid}
-              referenceId={reference.id}
-              opened={doiFindOpen}
-              onClose={() => setDoiFindOpen(false)}
-              onPick={(doi) => form.setFieldValue('doi', doi)}
-            />
-          )}
-          <TextInput
-            label="Accessed"
-            placeholder="YYYY-MM-DD"
-            {...form.getInputProps('accessed')}
-          />
-          <Textarea label="Remarks" rows={2} {...form.getInputProps('remarks')} />
+          </fieldset>
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>
-              Cancel
+              {readOnly ? 'Close' : 'Cancel'}
             </Button>
-            <Button type="submit" loading={mutation.isPending}>
-              {reference ? 'Save' : 'Create'}
-            </Button>
+            {!readOnly && (
+              <Button type="submit" loading={mutation.isPending}>
+                {reference ? 'Save' : 'Create'}
+              </Button>
+            )}
           </Group>
         </Stack>
       </form>

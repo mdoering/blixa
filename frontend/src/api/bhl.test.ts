@@ -62,7 +62,7 @@ test('clearReferenceBhlItem DELETEs the reference bhl-item', async () => {
   server.use(
     http.delete('/api/projects/3/references/5/bhl-item', ({ request }) => {
       method = request.method;
-      return new HttpResponse(null, { status: 204 });
+      return HttpResponse.json({ id: 5, bhlItemId: null });
     }),
   );
   await clearReferenceBhlItem(3, 5);
