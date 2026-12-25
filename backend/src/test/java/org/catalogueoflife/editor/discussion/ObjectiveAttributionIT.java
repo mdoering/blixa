@@ -142,7 +142,8 @@ class ObjectiveAttributionIT extends AbstractPostgresIT {
             .header("X-Objective-Id", objId)
             .contentType(MediaType.APPLICATION_JSON)
             .content("{\"citation\":\"Should not persist\",\"title\":\"Nope\"}"))
-        .andExpect(status().isBadRequest());
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("objective_not_open"));
     mvc.perform(get("/api/projects/" + pid + "/changes"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.length()").value(3));

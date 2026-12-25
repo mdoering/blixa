@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderWithProviders } from '../test/utils';
@@ -310,6 +311,20 @@ test('picking a genus keeps the unsaved edits of the form and saves on the new v
   expect(remarks).toHaveValue('not saved yet');
   await userEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(putBody).toMatchObject({ remarks: 'not saved yet', version: 2 }));
+});
+
+test('a failed refresh keeps the form and its unsaved edits', async () => {
+  mockCommon();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderWithProviders(<TaxonDetail pid={4} usageId={10} />, { queryClient });
+  await userEvent.type(await screen.findByLabelText('Remarks'), 'not saved yet');
+
+  server.use(http.get('/api/projects/4/usages/10', () => HttpResponse.error()));
+  await queryClient.invalidateQueries({ queryKey: ['usage', 4, 10] });
+  await waitFor(() => expect(queryClient.getQueryState(['usage', 4, 10])?.status).toBe('error'));
+
+  expect(screen.getByLabelText('Remarks')).toHaveValue('not saved yet');
+  expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
 });
 
 test('Discard changes puts the loaded values back', async () => {

@@ -4,6 +4,7 @@ import java.util.List;
 import org.catalogueoflife.editor.discussion.Discussion;
 import org.catalogueoflife.editor.discussion.DiscussionMapper;
 import org.catalogueoflife.editor.discussion.DiscussionStatus;
+import org.catalogueoflife.editor.discussion.ObjectiveNotOpenException;
 import org.catalogueoflife.editor.lock.dto.AcquireLockRequest;
 import org.catalogueoflife.editor.lock.dto.LockResponse;
 import org.catalogueoflife.editor.project.ProjectService;
@@ -66,8 +67,7 @@ public class LockService {
     }
     Discussion d = discussions.findByIdInProject(projectId, discussionId);
     if (d == null || !DiscussionStatus.OPEN.name().equals(d.getStatus())) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-          "unknown or non-open objective (discussion): " + discussionId);
+      throw new ObjectiveNotOpenException(discussionId);
     }
     return discussionId;
   }

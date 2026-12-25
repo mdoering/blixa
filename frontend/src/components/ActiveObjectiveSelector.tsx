@@ -2,53 +2,68 @@ import { Button, Group, Menu, Modal, Stack, Text, TextInput } from '@mantine/cor
 import { useDisclosure } from '@mantine/hooks';
 import { IconChevronDown, IconPlus, IconTarget } from '@tabler/icons-react';
 import { notifications } from '@mantine/notifications';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { messageFor } from '../api/client';
-import { readActiveObjectiveId, writeActiveObjectiveId } from '../api/activeObjective';
-import { createDiscussion, listDiscussions, type DiscussionPage } from '../api/discussions';
+import { isGone, messageFor } from '../api/client';
+import {
+  readActiveObjectiveId,
+  subscribeActiveObjective,
+  writeActiveObjectiveId,
+} from '../api/activeObjective';
+import { dropClosedObjective } from '../api/closedObjective';
+import {
+  createDiscussion,
+  getDiscussion,
+  listDiscussions,
+  type DiscussionPage,
+} from '../api/discussions';
 
 // The prominent top-right selector for the active work objective (an OPEN discussion). While an
 // objective is active, this project's subsequent tracked changes + locks attach to it (the api()
 // client sends X-Objective-Id). "No objective" is the default and first-class -- picking one is an
 // opt-in that never gates ordinary editing. A stale stored id (its discussion closed/gone) is
-// reconciled to None so it can't 400 every write.
+// reconciled to None so it can't 400 every write; if a write finds out first, the api() client does
+// the same.
 export default function ActiveObjectiveSelector({ pid }: { pid: number }) {
   const queryClient = useQueryClient();
-  const [activeId, setActiveId] = useState<number | null>(() => readActiveObjectiveId(pid));
+  const activeId = useSyncExternalStore(subscribeActiveObjective, () => readActiveObjectiveId(pid));
   const [createOpen, createHandlers] = useDisclosure(false);
   const [newTitle, setNewTitle] = useState('');
 
-  // Re-read when the project changes (the selector is shared across a session).
-  useEffect(() => setActiveId(readActiveObjectiveId(pid)), [pid]);
-
-  const { data: objectives } = useQuery({
+  const { data: objectives, refetch } = useQuery({
     queryKey: ['objectives', pid],
     queryFn: () => listDiscussions(pid, { status: 'OPEN', limit: 100, offset: 0 }),
   });
   const openObjectives = objectives?.items ?? [];
 
-  const setActive = (id: number | null) => {
-    writeActiveObjectiveId(pid, id);
-    setActiveId(id);
-  };
+  const setActive = (id: number | null) => writeActiveObjectiveId(pid, id);
 
-  // Reconcile a stale selection: once the OPEN list has loaded, if the stored id isn't among them
-  // (the discussion was resolved/deleted), drop it -- otherwise every write would 400.
+  // Reconcile a stale selection: once the OPEN list has loaded and the stored id isn't among them,
+  // look at the discussion itself, and drop it if it was resolved or deleted -- otherwise every write
+  // would 400. It can also be open: created in another tab a moment ago, or beyond the listed ones.
+  const listed = openObjectives.find((d) => d.id === activeId);
+  const unlisted = objectives != null && activeId != null && !listed;
+  const lookup = useQuery({
+    queryKey: ['discussion', pid, activeId],
+    queryFn: () => getDiscussion(pid, activeId as number),
+    enabled: unlisted,
+  });
+  const closed =
+    unlisted &&
+    !lookup.isFetching &&
+    (isGone(lookup.error) || (lookup.data != null && lookup.data.status !== 'OPEN'));
   useEffect(() => {
-    if (!objectives) return;
-    if (activeId != null && !openObjectives.some((d) => d.id === activeId)) setActive(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [objectives, activeId]);
+    if (closed && activeId != null) dropClosedObjective(pid, activeId);
+  }, [closed, pid, activeId]);
 
-  const activeTitle = openObjectives.find((d) => d.id === activeId)?.title ?? null;
+  const activeTitle =
+    activeId == null ? null : (listed?.title ?? lookup.data?.title ?? `Discussion #${activeId}`);
 
   const createMut = useMutation({
     mutationFn: () => createDiscussion(pid, { title: newTitle.trim(), body: null }),
     onSuccess: (created) => {
       // Seed the new objective into the OPEN list *before* activating it, so the reconciliation
-      // effect below sees it as valid (otherwise it would clear the freshly-created id during the
-      // window before the invalidate-driven refetch lands).
+      // above knows it is open, without looking it up.
       queryClient.setQueryData<DiscussionPage>(['objectives', pid], (old) =>
         old ? { ...old, items: [created, ...old.items], total: old.total + 1 } : { items: [created], total: 1 },
       );
@@ -63,7 +78,7 @@ export default function ActiveObjectiveSelector({ pid }: { pid: number }) {
 
   return (
     <>
-      <Menu position="bottom-end" withinPortal shadow="md" width={280}>
+      <Menu position="bottom-end" withinPortal shadow="md" width={280} onOpen={() => refetch()}>
         <Menu.Target>
           <Button
             variant={activeId != null ? 'light' : 'subtle'}

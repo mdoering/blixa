@@ -1,6 +1,7 @@
 package org.catalogueoflife.editor.web;
 
 import java.util.Map;
+import org.catalogueoflife.editor.discussion.ObjectiveNotOpenException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
@@ -17,6 +18,12 @@ public class ApiExceptionHandler {
   public ResponseEntity<Map<String, Object>> handle(ResponseStatusException ex) {
     return ResponseEntity.status(ex.getStatusCode())
         .body(Map.of("error", ex.getReason() == null ? ex.getStatusCode().toString() : ex.getReason()));
+  }
+
+  @ExceptionHandler(ObjectiveNotOpenException.class)
+  public ResponseEntity<Map<String, Object>> handleClosedObjective(ObjectiveNotOpenException ex) {
+    return ResponseEntity.status(ex.getStatusCode())
+        .body(Map.of("error", ex.getReason(), "code", ObjectiveNotOpenException.CODE));
   }
 
   @ExceptionHandler(IllegalArgumentException.class)

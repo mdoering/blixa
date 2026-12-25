@@ -45,8 +45,9 @@ it must never gate doing simple work.
 - **Change → objective (1:1):** rename `change.task_id` → **`change.discussion_id`**, a nullable
   FK to `discussion(project_id, id)`. The `api()` client sends **`X-Objective-Id`** on every
   non-GET; a new `CurrentObjective` (@RequestScope) resolves it to an OPEN discussion in the
-  project (400 otherwise, which rolls the write back — identical guard to today's `CurrentTask`),
-  and `AuditService.record` stamps `change.discussion_id`. This keeps "the objective a change was
+  project (400 otherwise, which rolls the write back — identical guard to today's `CurrentTask`; the
+  body carries `code: "objective_not_open"`, on which the client drops the stored objective and asks
+  the user to save again), and `AuditService.record` stamps `change.discussion_id`. This keeps "the objective a change was
   authored under" unambiguous — trivial for the row display and the History grouping.
 - **`discussion_change` (M:N) is unchanged** and stays the mechanism for *manually* linking
   arbitrary changes to a discussion as evidence (the existing Linked-changes panel). A discussion's

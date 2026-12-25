@@ -1,14 +1,21 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { notifications } from '@mantine/notifications';
 import { renderWithProviders } from '../test/utils';
 import * as discussionsApi from '../api/discussions';
-import { readActiveObjectiveId, writeActiveObjectiveId } from '../api/activeObjective';
+import {
+  activeObjectiveKey,
+  readActiveObjectiveId,
+  writeActiveObjectiveId,
+} from '../api/activeObjective';
+import { server, http, HttpResponse } from '../test/server';
 import ActiveObjectiveSelector from './ActiveObjectiveSelector';
 
 afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
+  notifications.clean();
 });
 
 function mockOpenObjectives(items: { id: number; title: string }[]) {
@@ -58,8 +65,20 @@ test('creating a new objective activates it', async () => {
   await waitFor(() => expect(readActiveObjectiveId(3)).toBe(9));
 });
 
-test('reconciles a stale active id (not among OPEN objectives) to None', async () => {
+function mockDiscussion(id: number, body: object | null) {
+  server.use(
+    http.get(`/api/projects/3/discussions/${id}`, () =>
+      body ? HttpResponse.json(body) : HttpResponse.json({ error: 'not found' }, { status: 404 }),
+    ),
+  );
+}
+
+test.each([
+  ['resolved', { id: 999, title: 'Old work', status: 'RESOLVED' }],
+  ['deleted', null],
+])('drops a stored objective that was %s, and says so', async (_what, body) => {
   writeActiveObjectiveId(3, 999); // stale: not in the OPEN list below
+  mockDiscussion(999, body);
   mockOpenObjectives([{ id: 5, title: 'Revise Felidae' }]);
 
   renderWithProviders(<ActiveObjectiveSelector pid={3} />);
@@ -67,4 +86,47 @@ test('reconciles a stale active id (not among OPEN objectives) to None', async (
 
   await waitFor(() => expect(readActiveObjectiveId(3)).toBeNull());
   expect(screen.getByRole('button', { name: 'Active objective' })).toHaveTextContent('No objective');
+  expect(await screen.findByText(/Your work objective is no longer open/)).toBeInTheDocument();
+});
+
+test('keeps an open objective that is not on the list, e.g. one of more than 100', async () => {
+  writeActiveObjectiveId(3, 999);
+  mockDiscussion(999, { id: 999, title: 'Older work', status: 'OPEN' });
+  mockOpenObjectives([{ id: 5, title: 'Revise Felidae' }]);
+
+  renderWithProviders(<ActiveObjectiveSelector pid={3} />);
+  const trigger = await screen.findByRole('button', { name: 'Active objective' });
+  await waitFor(() => expect(trigger).toHaveTextContent('Older work'));
+  expect(readActiveObjectiveId(3)).toBe(999);
+});
+
+test('keeps the objective if looking it up fails', async () => {
+  writeActiveObjectiveId(3, 999);
+  let asked = 0;
+  server.use(
+    http.get('/api/projects/3/discussions/999', () => {
+      asked += 1;
+      return HttpResponse.error();
+    }),
+  );
+  mockOpenObjectives([]);
+
+  renderWithProviders(<ActiveObjectiveSelector pid={3} />);
+  const trigger = await screen.findByRole('button', { name: 'Active objective' });
+  await waitFor(() => expect(asked).toBe(1));
+  await waitFor(() => expect(trigger).toHaveTextContent('Discussion #999'));
+  expect(readActiveObjectiveId(3)).toBe(999);
+});
+
+test('follows a change made elsewhere: by the api client, or in another tab', async () => {
+  mockOpenObjectives([{ id: 5, title: 'Revise Felidae' }]);
+  renderWithProviders(<ActiveObjectiveSelector pid={3} />);
+  const trigger = await screen.findByRole('button', { name: 'Active objective' });
+
+  act(() => writeActiveObjectiveId(3, 5));
+  await waitFor(() => expect(trigger).toHaveTextContent('Revise Felidae'));
+
+  localStorage.removeItem(activeObjectiveKey(3));
+  act(() => void window.dispatchEvent(new StorageEvent('storage')));
+  expect(trigger).toHaveTextContent('No objective');
 });

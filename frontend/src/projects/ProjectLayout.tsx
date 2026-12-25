@@ -1,7 +1,9 @@
 import { Alert, Center, Loader } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { Outlet, useParams } from 'react-router-dom';
+import { isGone } from '../api/client';
 import { getProject } from '../api/projects';
+import LoadError from '../components/LoadError';
 
 // Thin guard for the project routes: loads the project (shared ['project', id] key so section pages
 // dedupe), shows a loader / not-found, and otherwise renders the active section via <Outlet/>. The
@@ -9,7 +11,7 @@ import { getProject } from '../api/projects';
 export default function ProjectLayout() {
   const { projectId } = useParams();
   const id = Number(projectId);
-  const { data, isLoading, isError } = useQuery({
+  const { data, error, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['project', id],
     queryFn: () => getProject(id),
     enabled: Number.isFinite(id),
@@ -21,6 +23,8 @@ export default function ProjectLayout() {
         <Loader />
       </Center>
     );
-  if (isError || !data) return <Alert color="red">Project not found</Alert>;
-  return <Outlet />;
+  if (isGone(error) || !Number.isFinite(id)) return <Alert color="red">Project not found</Alert>;
+  // A failed refresh in the background is no reason to take the page, and any open edits, away.
+  if (data) return <Outlet />;
+  return <LoadError title="Could not load the project" onRetry={refetch} retrying={isFetching} />;
 }

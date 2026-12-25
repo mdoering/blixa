@@ -82,7 +82,9 @@ exactly the same.
 
 Your active objective is remembered per project in your browser. It is personal and doesn't
 affect other users. Only discussions with status **Open** can be objectives. If the active one is
-resolved or rejected, the selector returns to **No objective**.
+resolved, rejected or deleted, the selector returns to **No objective** and Blixa tells you. If that
+happens just before you save, the message says that your change was not saved. Pick another objective
+if you want one, then click **Save** again.
 
 ## Soft locks
 

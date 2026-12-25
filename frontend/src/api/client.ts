@@ -1,4 +1,5 @@
 import { readActiveObjectiveId } from './activeObjective';
+import { dropClosedObjective, OBJECTIVE_NOT_OPEN } from './closedObjective';
 
 const BASE = import.meta.env.VITE_API_BASE ?? '';
 
@@ -14,6 +15,12 @@ export class ApiError extends Error {
     super(message);
     this.name = 'ApiError';
   }
+}
+
+// Whether the server answered that something doesn't exist or isn't the user's to see. Any other
+// failure (offline, a 502 while the server restarts) says nothing about it, so don't treat it as gone.
+export function isGone(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 404 || error.status === 403);
 }
 
 export function messageFor(error: unknown, fallback: string): string {
@@ -42,6 +49,8 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   const headers: Record<string, string> = {};
   const init: RequestInit = { method, credentials: 'include', headers };
+  const pid = projectIdFromPath(path);
+  let objectiveId: number | null = null;
 
   if (method !== 'GET') {
     await ensureCsrfCookie();
@@ -50,9 +59,8 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
     // Attach the active work objective (an OPEN discussion) for this write's project, if any, so
     // the backend stamps the resulting change (and lock) with it. No objective selected -> no
     // header -> ungrouped, the default. Per-project keyed, so cross-project writes stay correct.
-    const pid = projectIdFromPath(path);
     if (pid != null) {
-      const objectiveId = readActiveObjectiveId(pid);
+      objectiveId = readActiveObjectiveId(pid);
       if (objectiveId != null) headers['X-Objective-Id'] = String(objectiveId);
     }
   }
@@ -77,6 +85,10 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
     try {
       const body = await res.json();
       if (body && typeof body.error === 'string') message = body.error;
+      if (body?.code === OBJECTIVE_NOT_OPEN && pid != null && objectiveId != null) {
+        dropClosedObjective(pid, objectiveId);
+        message = 'Not saved, because your work objective is no longer open. Please try again.';
+      }
     } catch {
       /* no JSON body */
     }

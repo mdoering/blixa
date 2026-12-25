@@ -61,8 +61,7 @@ public class CurrentObjective {
     }
     Discussion d = discussions.findByIdInProject(projectId, id);
     if (d == null || !DiscussionStatus.OPEN.name().equals(d.getStatus())) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-          "unknown or non-open objective (discussion): " + id);
+      throw new ObjectiveNotOpenException(id);
     }
     return id;
   }

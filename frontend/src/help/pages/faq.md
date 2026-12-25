@@ -50,6 +50,12 @@ On a name's **Details** tab, Blixa loads the latest version and keeps your unsav
 form (the **History** page shows what the other person changed), then click **Save** again. In a modal
 (move, demote, promote) or a reference form, close it and start again.
 
+## "Could not load …"
+
+Blixa could not be reached: your connection dropped, or the server is restarting. Click **Try again**
+after a moment. If it happens while a page is open, the page stays as it is, with anything you
+haven't saved yet.
+
 ## Someone is editing this name
 
 The orange note *"… is editing this name — your changes may conflict"* means another person has a

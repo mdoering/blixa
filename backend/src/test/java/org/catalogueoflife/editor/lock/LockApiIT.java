@@ -202,6 +202,7 @@ class LockApiIT extends AbstractPostgresIT {
     mvc.perform(post("/api/projects/" + pid + "/locks").with(csrf())
             .contentType(MediaType.APPLICATION_JSON)
             .content("{\"entityType\":\"name_usage\",\"entityId\":4,\"discussionId\":" + objId + "}"))
-        .andExpect(status().isBadRequest());
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("objective_not_open"));
   }
 }

@@ -2,6 +2,7 @@ import { Group, Loader, Stack, Text, UnstyledButton } from '@mantine/core';
 import { IconChevronDown } from '@tabler/icons-react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { getRoots } from '../api/tree';
+import LoadError from '../components/LoadError';
 import TreeNodeRow from './TreeNodeRow';
 
 const ROOTS_PAGE = 50;
@@ -46,6 +47,8 @@ export default function ClassificationTree({
     data: rootPages,
     isLoading,
     isError,
+    isFetching,
+    refetch,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
@@ -61,7 +64,11 @@ export default function ClassificationTree({
   const roots = rootPages?.pages.flat() ?? [];
 
   if (isLoading) return <Loader size="sm" />;
-  if (isError) return <Text c="red">Could not load the tree</Text>;
+  if (isError && !rootPages) {
+    return (
+      <LoadError title="Could not load the tree" onRetry={() => refetch()} retrying={isFetching} />
+    );
+  }
   if (roots.length === 0) return <Text c="dimmed">No taxa yet</Text>;
 
   return (

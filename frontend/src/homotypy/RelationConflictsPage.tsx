@@ -129,7 +129,7 @@ export default function RelationConflictsPage() {
   });
 
   if (isLoading) return <Loader />;
-  if (isError) return <Text c="red">Could not load name relations.</Text>;
+  if (isError && !data) return <Text c="red">Could not load name relations.</Text>;
   const pairs = data ?? [];
   const toggle = (id: number) =>
     setSelected((prev) => {

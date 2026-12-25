@@ -106,10 +106,10 @@ export default function PublicProjectPage() {
     );
   }
 
-  if (isError) {
-    if (error instanceof ApiError && error.status === 404) {
-      return <Alert color="gray">This project is not public or does not exist.</Alert>;
-    }
+  if (error instanceof ApiError && error.status === 404) {
+    return <Alert color="gray">This project is not public or does not exist.</Alert>;
+  }
+  if (isError && !data) {
     return <Alert color="red">Could not load this project.</Alert>;
   }
 

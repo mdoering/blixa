@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { api, ApiError } from './client';
-import { writeActiveObjectiveId } from './activeObjective';
+import { readActiveObjectiveId, writeActiveObjectiveId } from './activeObjective';
 
 describe('api client', () => {
   beforeEach(() => {
@@ -43,6 +43,37 @@ describe('api client', () => {
     await api('/api/projects/9/references', { method: 'POST', json: { citation: 'x' } });
     const [, init] = fetchMock.mock.calls.at(-1)!;
     expect((init?.headers as Record<string, string>)['X-Objective-Id']).toBeUndefined();
+  });
+
+  test('a write refused because the objective is closed drops it, so trying again works', async () => {
+    writeActiveObjectiveId(4, 42);
+    vi.spyOn(global, 'fetch').mockImplementation(async (_url, init) =>
+      (init?.headers as Record<string, string>)['X-Objective-Id']
+        ? new Response(JSON.stringify({ error: 'non-open', code: 'objective_not_open' }), { status: 400 })
+        : new Response(null, { status: 204 }),
+    );
+    const save = () => api('/api/projects/4/references', { method: 'POST', json: { citation: 'x' } });
+
+    await expect(save()).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringMatching(/^Not saved, because your work objective is no longer open/),
+    });
+    expect(readActiveObjectiveId(4)).toBeNull();
+    await expect(save()).resolves.toBeUndefined();
+  });
+
+  test('a refused objective leaves one picked meanwhile alone, and other 400s do not drop any', async () => {
+    writeActiveObjectiveId(4, 42);
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async () => {
+      writeActiveObjectiveId(4, 43);
+      return new Response(JSON.stringify({ code: 'objective_not_open' }), { status: 400 });
+    });
+    await expect(api('/api/projects/4/references', { method: 'POST' })).rejects.toThrow();
+    expect(readActiveObjectiveId(4)).toBe(43);
+
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: 'bad year' }), { status: 400 }));
+    await expect(api('/api/projects/4/references', { method: 'POST' })).rejects.toThrow('bad year');
+    expect(readActiveObjectiveId(4)).toBe(43);
   });
 
   test('GET sends credentials and no CSRF header', async () => {

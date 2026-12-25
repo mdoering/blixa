@@ -2,7 +2,20 @@
 // Shared by the header ActiveObjectiveSelector and the api() client, which sends X-Objective-Id on
 // writes so the backend stamps each change (and lock) with it. "None" is the default and
 // first-class: no stored id -> no header -> ungrouped changes, i.e. ordinary editing is unencumbered.
-// Kept free of React so the api() client can read it at request time.
+// Kept free of React so the api() client can read it at request time; components follow it with
+// useSyncExternalStore and subscribeActiveObjective.
+
+const listeners = new Set<() => void>();
+
+// Calls `listener` whenever an active objective changes, in this tab or another one.
+export function subscribeActiveObjective(listener: () => void): () => void {
+  listeners.add(listener);
+  window.addEventListener('storage', listener);
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener('storage', listener);
+  };
+}
 
 export function activeObjectiveKey(pid: number): string {
   return `coldp-active-objective-${pid}`;
@@ -26,4 +39,5 @@ export function writeActiveObjectiveId(pid: number, id: number | null): void {
   } catch {
     /* localStorage unavailable — the objective is optional, so degrade silently */
   }
+  listeners.forEach((listener) => listener());
 }

@@ -125,7 +125,7 @@ export default function HomotypicConflictsPage() {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
 
   if (isLoading) return <Loader />;
-  if (isError) return <Text c="red">Could not load conflicts.</Text>;
+  if (isError && !data) return <Text c="red">Could not load conflicts.</Text>;
   const clusters = (data ?? []).filter((c) => !dismissed.has(clusterKey(c)));
 
   return (

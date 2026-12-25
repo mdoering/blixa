@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import { Navigate, Outlet } from 'react-router-dom';
-import { Center, Loader } from '@mantine/core';
+import { Center, Container, Loader } from '@mantine/core';
+import { ApiError } from '../api/client';
+import LoadError from '../components/LoadError';
 import { useMe } from './useMe';
 import PendingApprovalPage from './PendingApprovalPage';
 import SignInRedirect from './SignInRedirect';
@@ -8,7 +10,7 @@ import { clearSignedOut } from './signedOut';
 import { readPendingInvite } from '../invite/pendingInvite';
 
 export default function RequireAuth() {
-  const { data, isLoading, isError } = useMe();
+  const { data, error, isLoading, isFetching, refetch } = useMe();
   // Signed in again: later sign-ins no longer need to force ORCID re-authentication.
   useEffect(() => {
     if (data) clearSignedOut();
@@ -19,7 +21,16 @@ export default function RequireAuth() {
         <Loader />
       </Center>
     );
-  if (isError || !data) return <SignInRedirect />;
+  // Only an answer of the server means "not signed in": a 401 here, or on another request, after
+  // which main.tsx sets the user to null. If the server can't be reached, stay on the page.
+  if (data === null || (error instanceof ApiError && error.status === 401)) return <SignInRedirect />;
+  if (!data) {
+    return (
+      <Container size="sm" py="xl">
+        <LoadError title="Could not load your account" onRetry={refetch} retrying={isFetching} />
+      </Container>
+    );
+  }
   // Back from the ORCID round-trip with an invitation in hand (InviteAcceptPage stored its token
   // before sending the visitor to sign in; a fresh login always lands on /projects): resume it
   // before any other gate, so a brand-new PENDING account can accept instead of waiting for approval.

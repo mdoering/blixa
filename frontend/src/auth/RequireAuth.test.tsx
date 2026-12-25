@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
+import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router-dom';
-import { render, screen } from '../test/utils';
+import { render, screen, waitFor } from '../test/utils';
 import { server, http, HttpResponse } from '../test/server';
 import RequireAuth from './RequireAuth';
 
@@ -9,15 +11,16 @@ const me = (state: string) =>
     HttpResponse.json({ id: 1, username: 'u', email: '', orcid: '', displayName: 'U', admin: false, state }),
   );
 
-function renderAt(route: string) {
+function renderAt(route: string, queryClient?: QueryClient) {
   return render(
     <Routes>
       <Route element={<RequireAuth />}>
         <Route path="/projects" element={<div>PROJECTS</div>} />
       </Route>
       <Route path="/invite/:token" element={<div>INVITE PAGE</div>} />
+      <Route path="/signin" element={<div>SIGN IN</div>} />
     </Routes>,
-    { route },
+    { route, queryClient },
   );
 }
 
@@ -39,4 +42,54 @@ test('without a stored invitation the protected route renders', async () => {
   server.use(me('ACTIVE'));
   renderAt('/projects');
   expect(await screen.findByText('PROJECTS')).toBeInTheDocument();
+});
+
+const noOrcid = http.get('/api/config', () => HttpResponse.json({ orcidEnabled: false }));
+
+test('a signed-out visitor is sent to sign in', async () => {
+  server.use(noOrcid, http.get('/api/me', () => new HttpResponse(null, { status: 401 })));
+  renderAt('/projects');
+  expect(await screen.findByText('SIGN IN')).toBeInTheDocument();
+});
+
+test('an unreachable server is not a sign-out: offer to try again', async () => {
+  let up = false;
+  server.use(
+    noOrcid,
+    http.get('/api/me', () =>
+      up ? HttpResponse.json({ id: 1, username: 'u', state: 'ACTIVE' }) : new HttpResponse(null, { status: 502 }),
+    ),
+  );
+  renderAt('/projects');
+  expect(await screen.findByText('Could not load your account')).toBeInTheDocument();
+  expect(screen.queryByText('SIGN IN')).not.toBeInTheDocument();
+
+  up = true;
+  await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('PROJECTS')).toBeInTheDocument();
+});
+
+test('a failed refresh keeps the page, a session that ended does not', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  server.use(noOrcid, me('ACTIVE'));
+  renderAt('/projects', queryClient);
+  await screen.findByText('PROJECTS');
+
+  server.use(http.get('/api/me', () => HttpResponse.error()));
+  await queryClient.invalidateQueries({ queryKey: ['me'] });
+  await waitFor(() => expect(queryClient.getQueryState(['me'])?.status).toBe('error'));
+  expect(screen.getByText('PROJECTS')).toBeInTheDocument();
+
+  server.use(http.get('/api/me', () => new HttpResponse(null, { status: 401 })));
+  await queryClient.invalidateQueries({ queryKey: ['me'] });
+  expect(await screen.findByText('SIGN IN')).toBeInTheDocument();
+});
+
+test('a 401 on any other request (main.tsx clears the user) leads to sign-in', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  server.use(noOrcid, me('ACTIVE'));
+  renderAt('/projects', queryClient);
+  await screen.findByText('PROJECTS');
+  queryClient.setQueryData(['me'], null);
+  expect(await screen.findByText('SIGN IN')).toBeInTheDocument();
 });

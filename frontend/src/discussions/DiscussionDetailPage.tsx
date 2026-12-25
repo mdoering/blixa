@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { notifications } from '@mantine/notifications';
-import { messageFor } from '../api/client';
+import { isGone, messageFor } from '../api/client';
 import { getProject } from '../api/projects';
 import { useMe } from '../auth/useMe';
 import {
@@ -17,6 +17,7 @@ import {
   type Comment,
   type DiscussionStatus,
 } from '../api/discussions';
+import LoadError from '../components/LoadError';
 import UserAvatar from '../components/UserAvatar';
 import MentionMarkdown from './MentionMarkdown';
 import MentionTextarea from './MentionTextarea';
@@ -43,7 +44,12 @@ export default function DiscussionDetailPage() {
   const { data: project } = useQuery({ queryKey: ['project', pid], queryFn: () => getProject(pid) });
   const isEditor = project ? ['owner', 'editor'].includes(project.role) : false;
 
-  const { data: discussion, isError } = useQuery({
+  const {
+    data: discussion,
+    error,
+    refetch,
+    isFetching,
+  } = useQuery({
     queryKey: ['discussion', pid, did],
     queryFn: () => getDiscussion(pid, did),
     retry: false,
@@ -69,6 +75,8 @@ export default function DiscussionDetailPage() {
   const changeStatus = useMutation({
     mutationFn: (s: DiscussionStatus) => setDiscussionStatus(pid, did, s),
     onSuccess: async () => {
+      // open discussions double as work objectives (header selector, History filter)
+      await qc.invalidateQueries({ queryKey: ['objectives', pid] });
       await qc.invalidateQueries({ queryKey: ['discussion', pid, did] });
     },
     onError: (e) => notifications.show({ color: 'red', message: messageFor(e, 'Could not update') }),
@@ -84,8 +92,12 @@ export default function DiscussionDetailPage() {
   });
 
   // deleted (or not found) -> back to the list
-  if (isError) return <Navigate to={`/projects/${pid}/discussions`} replace />;
-  if (!discussion) return null;
+  if (isGone(error)) return <Navigate to={`/projects/${pid}/discussions`} replace />;
+  if (!discussion) {
+    return error ? (
+      <LoadError title="Could not load the discussion" onRetry={refetch} retrying={isFetching} />
+    ) : null;
+  }
 
   const canManageDiscussion = isEditor || (me != null && discussion.authorId === me.id);
   const canManageComment = (c: Comment) => isEditor || (me != null && c.authorId === me.id);

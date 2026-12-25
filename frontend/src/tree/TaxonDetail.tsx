@@ -21,7 +21,7 @@ import { notifications } from '@mantine/notifications';
 import { IconBook, IconBrain, IconLock, IconPencil, IconRefresh, IconWorld } from '@tabler/icons-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, messageFor } from '../api/client';
+import { ApiError, isGone, messageFor } from '../api/client';
 import { getProject } from '../api/projects';
 import { getVocab } from '../api/coldp';
 import { listLocks } from '../api/locks';
@@ -40,6 +40,7 @@ import BhlPageModal from './BhlPageModal';
 import type { UpdateUsagePayload } from '../api/types';
 import CurieId from '../components/CurieId';
 import InfoLabel from '../components/InfoLabel';
+import LoadError from '../components/LoadError';
 import ClassificationBar from './ClassificationBar';
 import NameHeader from './NameHeader';
 import EntitySelect from '../child/EntitySelect';
@@ -423,7 +424,17 @@ export default function TaxonDetail({ pid, usageId, onNavigate }: TaxonDetailPro
   });
 
   if (usageQuery.isLoading) return <Text c="dimmed">Loading…</Text>;
-  if (usageQuery.isError || !usage) return <Text c="red">Could not load this taxon</Text>;
+  if (isGone(usageQuery.error)) return <Text c="red">This name no longer exists</Text>;
+  // After a failed refresh in the background the form, with any unsaved edits, stays.
+  if (!usage) {
+    return (
+      <LoadError
+        title="Could not load this name"
+        onRetry={() => usageQuery.refetch()}
+        retrying={usageQuery.isFetching}
+      />
+    );
+  }
 
   // The taxon-level entities only apply to accepted taxa (the backend guards create + drops them on
   // demote), so their tabs only show when accepted.

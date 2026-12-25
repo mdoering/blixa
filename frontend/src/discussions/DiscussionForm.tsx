@@ -55,6 +55,8 @@ export default function DiscussionForm({
 
   const invalidate = async () => {
     await qc.invalidateQueries({ queryKey: ['discussions', pid] });
+    // open discussions double as work objectives (header selector, History filter)
+    await qc.invalidateQueries({ queryKey: ['objectives', pid] });
     if (discussion) await qc.invalidateQueries({ queryKey: ['discussion', pid, discussion.id] });
   };
 

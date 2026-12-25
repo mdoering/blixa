@@ -67,7 +67,7 @@ export default function DistributionMapPanel({ pid, usageId, canEdit }: Props) {
       </Center>
     );
   }
-  if (mapQuery.isError || !mapData) {
+  if (!mapData) {
     return (
       <Alert color="red" variant="light">
         Could not load map data.
