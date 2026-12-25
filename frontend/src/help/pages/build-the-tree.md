@@ -193,7 +193,8 @@ Use this to remove a name, and optionally everything that depends on it. Deletin
    - **Another taxon…**: search for a new parent with **Search for a new parent…**.
 4. Click **Delete**.
 
-Removed names, with their distributions and other records, stay visible on the
+The relations other names have to a deleted name, such as *basionym of*, are deleted with it. Everything
+removed, with distributions and other records, stays visible on the
 [History](/help/collaborate#history) page.
 
 ## Download a subtree

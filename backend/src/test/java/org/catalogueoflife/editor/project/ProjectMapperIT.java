@@ -19,7 +19,7 @@ class ProjectMapperIT extends AbstractPostgresIT {
   @Test
   void createProjectWithOwnerAndListByMember() {
     AppUser u = new AppUser();
-    u.setUsername("owner1");
+    u.setUsername("projectMapperOwner");
     users.insert(u);
 
     Project p = new Project();

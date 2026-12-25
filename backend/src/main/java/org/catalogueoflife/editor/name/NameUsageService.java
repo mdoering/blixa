@@ -825,9 +825,10 @@ public class NameUsageService {
     for (int from = 0; from < ids.size(); from += LOG_BATCH) {
       parts.add(ids.subList(from, Math.min(from + LOG_BATCH, ids.size())));
     }
+    Set<Integer> all = Set.copyOf(ids);
     Set<SynAccLink> links = new LinkedHashSet<>(); // one between two deleted names is found twice
     for (List<Integer> part : parts) {
-      childRecords.logDeletedWith(userId, projectId, part);
+      childRecords.logDeletedWith(userId, projectId, part, all);
       links.addAll(synonymAccepted.findLinksOfAny(projectId, part));
     }
     usageLinks.log(userId, projectId, Operation.DELETE, links);

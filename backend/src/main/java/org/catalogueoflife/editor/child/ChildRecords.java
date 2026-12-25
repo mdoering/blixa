@@ -2,6 +2,7 @@ package org.catalogueoflife.editor.child;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.ToIntFunction;
 import org.catalogueoflife.editor.audit.AuditService;
@@ -49,11 +50,17 @@ public class ChildRecords {
     this.audit = audit;
   }
 
-  // Logs every record of these names as deleted. Call BEFORE deleting the names: the records go with
-  // them. All records are held in memory, so pass a large selection in parts.
-  public void logDeletedWith(int userId, int projectId, List<Integer> usageIds) {
+  // Logs every record of these names as deleted, and the relations other names have to them. Call
+  // BEFORE deleting the names: the records go with them. All records are held in memory, so pass a
+  // large selection in parts, with all names to be deleted as `deleted`.
+  public void logDeletedWith(int userId, int projectId, List<Integer> usageIds, Set<Integer> deleted) {
     taxonKinds.forEach(k -> log(k, userId, projectId, usageIds));
     nameKinds.forEach(k -> log(k, userId, projectId, usageIds));
+    // A relation between two deleted names is logged with the name it belongs to.
+    audit.recordAll(projectId, userId, "name_relation", Operation.DELETE,
+        relations.findByRelatedAny(projectId, usageIds).stream()
+            .filter(r -> !deleted.contains(r.usageId()))
+            .map(r -> new AuditService.Entry(r.id(), r, null)).toList());
   }
 
   // Logs that every record of the name `from` now belongs to `to`. Call BEFORE moving them.

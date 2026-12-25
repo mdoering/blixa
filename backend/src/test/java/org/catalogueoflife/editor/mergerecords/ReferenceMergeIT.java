@@ -32,7 +32,7 @@ import tools.jackson.databind.ObjectMapper;
 // merged (duplicate) reference onto the survivor -- name_usage.published_in_reference_id
 // (scalar, ON DELETE SET NULL so MUST be repointed before the delete), name_usage.reference_id[]
 // (array, repointed then de-duplicated), and reference_id on the 6 child tables (name_relation,
-// type_material, vernacular, distribution, estimate, property, all soft pointers with no FK) --
+// type_material, vernacular, distribution, estimate, property, all ON DELETE SET NULL too) --
 // then delete the duplicate, all inside one transaction. See
 // mergerecords/MergeRecordsService.mergeReferences.
 @AutoConfigureMockMvc

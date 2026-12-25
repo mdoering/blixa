@@ -451,12 +451,6 @@ class NameRelationCleanupApiIT extends AbstractPostgresIT {
     relate(pid, b, a, "basionym");
     relate(pid, b, a, "foo");
     relate(pid, b, a, "foo");
-    // to a usage that does not exist (no FK on related_usage_id), twice
-    for (int i = 0; i < 2; i++) {
-      jdbc.update("INSERT INTO name_relation (project_id, id, usage_id, related_usage_id, type) "
-              + "VALUES (?, (SELECT coalesce(max(id),0)+1000 FROM name_relation WHERE project_id = ?), ?, ?, 'basionym')",
-          (int) pid, (int) pid, (int) a, 999999);
-    }
 
     assertThat(scan(pid, null).size()).isZero();
     assertThat(scan(pid, fam).size()).isZero();

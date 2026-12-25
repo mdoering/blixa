@@ -101,7 +101,7 @@ class UsageMergeApplyIT extends AbstractPostgresIT {
     // D is the target of a name relation (usage_id side)
     createRelation(pid, d, child, "basionym");
     // D is also the RELATED end of a name relation owned by a THIRD usage (child) -- exercises
-    // repointRelationRelated, the no-FK soft-pointer repoint (related_usage_id has no FK/cascade)
+    // repointRelationRelated: without it the relation would be deleted along with the merged name
     createRelation(pid, child, d, "spelling_correction");
     // D has a vernacular
     createVernacular(pid, d, "Lion");
@@ -148,7 +148,7 @@ class UsageMergeApplyIT extends AbstractPostgresIT {
         .andExpect(jsonPath("$.length()").value(1))
         .andExpect(jsonPath("$[0].relatedUsageId").value(child));
 
-    // the OTHER relation's related_usage_id (soft pointer, no FK) is now repointed from D to S
+    // the OTHER relation's related_usage_id is now repointed from D to S
     mvc.perform(get("/api/projects/" + pid + "/usages/" + child + "/relations"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.length()").value(1))

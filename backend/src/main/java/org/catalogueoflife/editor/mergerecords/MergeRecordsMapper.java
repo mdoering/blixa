@@ -61,7 +61,7 @@ public interface MergeRecordsMapper {
   @Update("UPDATE taxon_info SET usage_id = #{survivor} WHERE project_id = #{pid} AND usage_id = #{merged}")
   int repointTaxonInfo(@Param("pid") int pid, @Param("merged") int merged, @Param("survivor") int survivor);
 
-  // name_relation has TWO usage pointers; related_usage_id has no FK. Repoint both, then drop self-relations
+  // name_relation has TWO usage pointers. Repoint both, then drop self-relations
   // (MergeRecordsService).
   @Update("UPDATE name_relation SET usage_id = #{survivor} WHERE project_id = #{pid} AND usage_id = #{merged}")
   int repointRelationUsage(@Param("pid") int pid, @Param("merged") int merged, @Param("survivor") int survivor);

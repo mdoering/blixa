@@ -141,6 +141,8 @@ class CascadeHistoryIT extends AbstractPostgresIT {
     long property = record(species, "properties", "{\"property\":\"size\",\"value\":\"3 mm\"}");
     long type = record(species, "type-material", "{\"citation\":\"NHM 1\"}");
     long relation = record(synonym, "relations", "{\"type\":\"basionym\",\"relatedUsageId\":" + species + "}");
+    // of a name that stays, to one that doesn't
+    long incoming = record(family, "relations", "{\"type\":\"later homonym\",\"relatedUsageId\":" + species + "}");
 
     act(delete(project + "/usages/" + genus).param("mode", "SUBTREE"));
 
@@ -152,7 +154,10 @@ class CascadeHistoryIT extends AbstractPostgresIT {
         "DELETE synonym_link " + synonym + " -", "DELETE vernacular " + vernacular + " -",
         "DELETE distribution " + distribution + " -", "DELETE media " + media + " -",
         "DELETE estimate " + estimate + " -", "DELETE property " + property + " -",
-        "DELETE type_material " + type + " -", "DELETE name_relation " + relation + " -");
+        "DELETE type_material " + type + " -", "DELETE name_relation " + relation + " -",
+        "DELETE name_relation " + incoming + " Aidae");
+    assertThat(read("/usages/" + family + "/relations")).isEmpty();
+    assertThat(diff("name_relation", incoming).at("/before/relatedUsageId").asLong()).isEqualTo(species);
     // enough to enter the lost data again
     assertThat(diff("name_usage", species).at("/before/parentId").asLong()).isEqualTo(genus);
     assertThat(diff("distribution", distribution).at("/before/area").asString()).isEqualTo("Europe");

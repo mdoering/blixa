@@ -36,6 +36,11 @@ public interface NameRelationMapper {
   @Select(SELECT + " WHERE nr.project_id = #{projectId} AND nr.related_usage_id = #{usageId} ORDER BY nr.id")
   List<NameRelationResponse> findByRelated(@Param("projectId") int projectId, @Param("usageId") int usageId);
 
+  @Select(SELECT + " WHERE nr.project_id = #{projectId} AND nr.related_usage_id = ANY(#{usageIds,"
+      + "typeHandler=org.catalogueoflife.editor.name.IntegerArrayTypeHandler}) ORDER BY nr.id")
+  List<NameRelationResponse> findByRelatedAny(@Param("projectId") int projectId,
+      @Param("usageIds") List<Integer> usageIds);
+
   @Select(SELECT + " WHERE nr.project_id = #{projectId} ORDER BY nr.id")
   List<NameRelationResponse> findByProject(@Param("projectId") int projectId);
 

@@ -216,9 +216,9 @@ public class MergeRecordsService {
   // Destructive apply: repoints every column that cites each merged (duplicate) reference onto the
   // survivor, then deletes the duplicates -- one transaction (no tree lock needed, references
   // aren't tree nodes). Every repoint runs BEFORE the delete: name_usage.published_in_reference_id
-  // is ON DELETE SET NULL, so deleting first would silently null out citations; the 6 child
-  // reference_id columns + the reference_id[] array have no FK at all, so a missed repoint there
-  // would leave a dangling pointer to a deleted row.
+  // and the 6 child reference_id columns are ON DELETE SET NULL, so deleting first would silently null
+  // out citations; the reference_id[] array has no FK at all, so a missed repoint there would leave a
+  // dangling pointer to a deleted row.
   @Transactional
   public MergeResult mergeReferences(int userId, int projectId, Integer survivorId, List<Integer> ids) {
     requireEditor(userId, projectId);
